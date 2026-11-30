@@ -1,4 +1,5 @@
 
+from collections.abc import Iterable
 from typing import Literal
 from datetime import datetime
 
@@ -103,14 +104,48 @@ class JourneySegment(BaseModel):
 
 JourneyType = Literal[
     "WALK_ONLY",
+    "DRIVE_ONLY",
+    "TRANSIT_ONLY",
     "WALK_TRANSIT",
     "DRIVE_WALK",
+    "DRIVE_TRANSIT",
     "DRIVE_WALK_TRANSIT",
     "BIKE_ONLY",
     "BIKE_WALK",
     "BIKE_TRANSIT",
     "BIKE_WALK_TRANSIT",
+    "DRIVE_BIKE_TRANSIT",
+    "DRIVE_BIKE_WALK_TRANSIT",
 ]
+
+
+_JOURNEY_TYPES_BY_MOVEMENT: dict[frozenset[SegmentKind], JourneyType] = {
+    frozenset({"WALK"}): "WALK_ONLY",
+    frozenset({"DRIVE"}): "DRIVE_ONLY",
+    frozenset({"BIKE"}): "BIKE_ONLY",
+    frozenset({"TRANSIT"}): "TRANSIT_ONLY",
+    frozenset({"WALK", "TRANSIT"}): "WALK_TRANSIT",
+    frozenset({"DRIVE", "WALK"}): "DRIVE_WALK",
+    frozenset({"DRIVE", "TRANSIT"}): "DRIVE_TRANSIT",
+    frozenset({"DRIVE", "WALK", "TRANSIT"}): "DRIVE_WALK_TRANSIT",
+    frozenset({"BIKE", "WALK"}): "BIKE_WALK",
+    frozenset({"BIKE", "TRANSIT"}): "BIKE_TRANSIT",
+    frozenset({"BIKE", "WALK", "TRANSIT"}): "BIKE_WALK_TRANSIT",
+    frozenset({"DRIVE", "BIKE", "TRANSIT"}): "DRIVE_BIKE_TRANSIT",
+    frozenset({"DRIVE", "BIKE", "WALK", "TRANSIT"}): "DRIVE_BIKE_WALK_TRANSIT",
+}
+
+
+def derive_journey_type(segment_kinds: Iterable[SegmentKind]) -> JourneyType:
+    """Classify a journey by its movement kinds."""
+    movement = frozenset(
+        kind for kind in segment_kinds if kind not in ("WAIT", "PARK", "DROP_OFF")
+    )
+    journey_type = _JOURNEY_TYPES_BY_MOVEMENT.get(movement)
+    if journey_type is None:
+        kinds = ", ".join(sorted(movement)) or "none"
+        raise ValueError(f"Unsupported journey movement kinds: {kinds}")
+    return journey_type
 
 
 class Journey(BaseModel):
@@ -188,29 +223,7 @@ class Journey(BaseModel):
                 "transferCount does not match the transit segments"
             )
 
-        # Journey type should describe the modes actually used.
-        hasDriving = any(s.kind == "DRIVE" for s in self.segments)
-        hasBiking = any(s.kind == "BIKE" for s in self.segments)
-        hasWalking = any(s.kind == "WALK" for s in self.segments)
-        hasTransit = transitRideCount > 0
-
-        if hasBiking:
-            if hasTransit:
-                expectedType = (
-                    "BIKE_WALK_TRANSIT" if hasWalking else "BIKE_TRANSIT"
-                )
-            else:
-                expectedType = "BIKE_WALK" if hasWalking else "BIKE_ONLY"
-
-        elif hasDriving and hasTransit:
-            expectedType = "DRIVE_WALK_TRANSIT"
-        elif hasDriving:
-            expectedType = "DRIVE_WALK"
-        elif hasTransit:
-            expectedType = "WALK_TRANSIT"
-        else:
-            expectedType = "WALK_ONLY"
-        
+        expectedType = derive_journey_type(segment.kind for segment in self.segments)
         if self.journeyType != expectedType:
             raise ValueError(
                 f"journeyType must be {expectedType}"

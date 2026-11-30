@@ -13,7 +13,14 @@ from app.models.routing import (
     TransitDetails,
     TransitStop,
 )
-from app.services.journey_composer import compose_journey
+from app.services.journey_composer import (
+    build_journey,
+    compose_direct_journey,
+    compose_journey,
+    make_route_segment,
+    make_segment,
+    validate_continuity,
+)
 
 import polyline
 from app.services.journey_composer import merge_polylines
@@ -55,6 +62,166 @@ DESTINATION = Location(
 
 def time_at(minutes):
     return DEPARTURE_TIME + timedelta(minutes=minutes)
+
+
+@pytest.mark.parametrize(
+    ("time_offset_seconds", "latitude_offset", "expected"),
+    [
+        (0, 0, True),
+        (1, 0, False),
+        (-1, 0, False),
+        (0, 0.00008, True),   # About 9 m.
+        (0, 0.00010, False),  # About 11 m.
+    ],
+)
+def test_validate_continuity(time_offset_seconds, latitude_offset, expected):
+    first = make_segment("DRIVE", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
+    snapped_start = Location(
+        latitude=BOARDING.latitude + latitude_offset,
+        longitude=BOARDING.longitude,
+    )
+    route = Route(
+        start_location=snapped_start,
+        end_location=DESTINATION,
+        duration_seconds=60,
+        distance_meters=100,
+    )
+    second = make_route_segment(
+        route,
+        "WALK",
+        BOARDING,
+        DESTINATION,
+        first.endTime + timedelta(seconds=time_offset_seconds),
+    )
+
+    assert second is not None  # The route start is within the 100 m snapping tolerance.
+    assert validate_continuity([first, second]) is expected
+
+
+def test_build_journey_merges_walks_without_mutating_inputs():
+    segments = [
+        make_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60, 80),
+        make_segment(
+            "WALK", BOARDING, DESTINATION, DEPARTURE_TIME + timedelta(seconds=60), 90, 100
+        ),
+    ]
+    original_segments = [segment.model_dump() for segment in segments]
+
+    journey = build_journey(segments, DEPARTURE_TIME)
+
+    assert journey.journeyType == "WALK_ONLY"
+    assert journey.departureTime == DEPARTURE_TIME
+    assert journey.arrivalTime == DEPARTURE_TIME + timedelta(seconds=150)
+    assert journey.totalDurationSeconds == 150
+    assert journey.transferCount == 0
+    (merged_walk,) = journey.segments
+    assert merged_walk.startLocation == ORIGIN
+    assert merged_walk.endLocation == DESTINATION
+    assert merged_walk.durationSeconds == 150
+    assert merged_walk.distanceMeters == 180
+    assert [segment.model_dump() for segment in segments] == original_segments
+
+
+def test_build_journey_rejects_empty_segments():
+    with pytest.raises(ValueError, match="A journey requires at least one segment"):
+        build_journey([], DEPARTURE_TIME)
+
+
+@pytest.fixture
+def direct_route():
+    return Route(
+        start_location=ORIGIN,
+        end_location=DESTINATION,
+        duration_seconds=90,
+        distance_meters=500,
+        encoded_polyline=polyline.encode([
+            (ORIGIN.latitude, ORIGIN.longitude),
+            (DESTINATION.latitude, DESTINATION.longitude),
+        ]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "kind", "journey_type"),
+    [
+        (TravelMode.WALK, "WALK", "WALK_ONLY"),
+        (TravelMode.DRIVE, "DRIVE", "DRIVE_ONLY"),
+        (TravelMode.BICYCLE, "BIKE", "BIKE_ONLY"),
+    ],
+)
+def test_compose_direct_journey(direct_route, mode, kind, journey_type):
+    departure = DEPARTURE_TIME.astimezone(timezone(timedelta(hours=-5))).replace(
+        microsecond=500_000
+    )
+    direct_route.legs = [Leg(segments=[Segment(mode=mode)])]
+    original_route = direct_route.model_dump()
+
+    with patch("app.services.journey_composer.get_routes") as get_routes:
+        journey = compose_direct_journey(
+            origin=ORIGIN,
+            destination=DESTINATION,
+            departure_time=departure,
+            mode=mode,
+            route=direct_route,
+        )
+
+    get_routes.assert_not_called()
+    assert journey is not None
+    assert journey.journeyType == journey_type
+    assert journey.departureTime == DEPARTURE_TIME
+    assert journey.departureTime.tzinfo is timezone.utc
+    assert journey.arrivalTime == DEPARTURE_TIME + timedelta(seconds=90)
+    assert journey.totalDurationSeconds == 90
+    assert journey.transferCount == 0
+    (segment,) = journey.segments
+    assert segment.kind == kind
+    assert segment.startLocation == ORIGIN
+    assert segment.endLocation == DESTINATION
+    assert segment.distanceMeters == 500
+    assert segment.encodedPolyline == direct_route.encoded_polyline
+    assert direct_route.model_dump() == original_route
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("end_location", BOARDING),
+        ("duration_seconds", None),
+        ("duration_seconds", -1),
+        ("distance_meters", None),
+        ("distance_meters", -1),
+        ("legs", [Leg(segments=[Segment(mode=TravelMode.DRIVE)])]),
+    ],
+)
+def test_compose_direct_journey_rejects_infeasible_route(direct_route, field, value):
+    setattr(direct_route, field, value)
+    assert compose_direct_journey(
+        origin=ORIGIN,
+        destination=DESTINATION,
+        departure_time=DEPARTURE_TIME,
+        mode=TravelMode.WALK,
+        route=direct_route,
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "departure_time", "message"),
+    [
+        (TravelMode.TRANSIT, DEPARTURE_TIME, "Unsupported direct journey mode"),
+        (TravelMode.WALK, DEPARTURE_TIME.replace(tzinfo=None), "must be timezone-aware"),
+    ],
+)
+def test_compose_direct_journey_rejects_invalid_caller_inputs(
+    direct_route, mode, departure_time, message
+):
+    with pytest.raises(ValueError, match=message):
+        compose_direct_journey(
+            origin=ORIGIN,
+            destination=DESTINATION,
+            departure_time=departure_time,
+            mode=mode,
+            route=direct_route,
+        )
 
 
 @pytest.fixture
@@ -130,6 +297,8 @@ def run_composer(
     walking_routes,
     transit_routes,
     departure_time=DEPARTURE_TIME,
+    *,
+    parking_location=PARKING,
 ):
     with patch(
         "app.services.journey_composer.get_routes"
@@ -155,7 +324,7 @@ def run_composer(
         journey = compose_journey(
             origin=ORIGIN,
             destination=DESTINATION,
-            parking_location=PARKING,
+            parking_location=parking_location,
             boarding_location=BOARDING,
             departure_time=departure_time,
         )
@@ -197,6 +366,25 @@ def test_successful_journey(
 
     assert mock.call_count == 3
     
+
+def test_drive_transit_without_walking(driving_route, transit_route):
+    driving_route.end_location = BOARDING
+    ride = transit_route.legs[0].segments[0]
+    ride.end_location = DESTINATION
+    ride.transit_details.arrival_stop.location = DESTINATION
+    transit_route.legs[0].segments = [ride]
+
+    journey, mock = run_composer(
+        [driving_route], [], [transit_route], parking_location=BOARDING
+    )
+
+    assert journey is not None
+    assert journey.journeyType == "DRIVE_TRANSIT"
+    assert [segment.kind for segment in journey.segments] == [
+        "DRIVE", "PARK", "WAIT", "TRANSIT"
+    ]
+    assert mock.call_count == 2
+
 
 def test_transit_details_propagation(
     driving_route,
