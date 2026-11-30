@@ -14,6 +14,7 @@ from app.models.journey import (
     Journey,
     JourneySegment,
     TransitDetails,
+    derive_journey_type,
 )
 from app.models.routing import Route, Segment, TravelMode
 from app.services.google_routes_client import get_routes
@@ -459,6 +460,79 @@ def merge_walking_segments(
     return merged
 
 
+def validate_continuity(segments: list[JourneySegment]) -> bool:
+    """Check whether neighboring segments connect in time and location."""
+    return all(
+        first.endTime == second.startTime
+        and locations_match(
+            first.endLocation,
+            second.startLocation,
+            SEGMENT_CONTINUITY_TOLERANCE_METERS,
+        )
+        for first, second in zip(segments, segments[1:])
+    )
+
+
+def build_journey(
+    segments: list[JourneySegment],
+    departure_time: datetime,
+) -> Journey:
+    """Assemble a nonempty sequence whose continuity was checked by the caller."""
+    if not segments:
+        raise ValueError("A journey requires at least one segment")
+
+    merged_segments = merge_walking_segments(segments)
+    arrival_time = merged_segments[-1].endTime
+    transit_count = sum(segment.kind == "TRANSIT" for segment in merged_segments)
+
+    return Journey(
+        id=str(uuid4()),
+        journeyType=derive_journey_type(segment.kind for segment in merged_segments),
+        segments=merged_segments,
+        departureTime=departure_time,
+        arrivalTime=arrival_time,
+        totalDurationSeconds=int((arrival_time - departure_time).total_seconds()),
+        transferCount=max(0, transit_count - 1),
+    )
+
+
+_MOVEMENT_KINDS: dict[TravelMode, SegmentKind] = {
+    TravelMode.WALK: "WALK",
+    TravelMode.DRIVE: "DRIVE",
+    TravelMode.BICYCLE: "BIKE",
+}
+
+
+def compose_direct_journey(
+    *,
+    origin: Location,
+    destination: Location,
+    departure_time: datetime,
+    mode: TravelMode,
+    route: Route,
+) -> Journey | None:
+    """Build one non-transit journey from a supplied route."""
+    kind = _MOVEMENT_KINDS.get(mode)
+    if kind is None:
+        raise ValueError(f"Unsupported direct journey mode: {mode}")
+    if departure_time.utcoffset() is None:
+        raise ValueError("departure_time must be timezone-aware")
+
+    departure_time = departure_time.astimezone(timezone.utc).replace(microsecond=0)
+    if any(step.mode != mode for leg in route.legs for step in leg.segments):
+        logger.debug("Rejecting direct route: step mode differs from requested mode")
+        return None
+
+    try:
+        segment = make_route_segment(route, kind, origin, destination, departure_time)
+        if segment is None:
+            return None
+        return build_journey([segment], departure_time)
+    except ValidationError:
+        logger.debug("Rejecting direct route: invalid segment or journey fields")
+        return None
+
+
 # coordinates driving, parking, drop-off, walking, and transit
 # routing calls to construct a feasible multimodal journey
 def compose_journey(
@@ -589,51 +663,12 @@ def compose_journey(
 
                 segments.extend(transit_segments)
 
-                # Validate temporal continuity before merging.
-                if any(
-                    first.endTime != second.startTime
-                    for first, second in zip(segments, segments[1:])
-                ):
-                    logger.debug(
-                        "Rejecting journey: temporal discontinuity between segments"
-                    )
+                if not validate_continuity(segments):
+                    logger.debug("Rejecting journey: discontinuity between segments")
                     continue
-
-                # Validate geographical continuity before merging.
-                if any(
-                    not locations_match(
-                        first.endLocation,
-                        second.startLocation,
-                        SEGMENT_CONTINUITY_TOLERANCE_METERS,
-                    )
-                    for first, second in zip(segments, segments[1:])
-                ):
-                    logger.debug(
-                        "Rejecting journey: geographical discontinuity between segments"
-                    )
-                    continue
-
-                segments = merge_walking_segments(segments)
-
-                arrival_time = segments[-1].endTime
-
-                transit_count = sum(
-                    segment.kind == "TRANSIT"
-                    for segment in segments
-                )
 
                 try:
-                    return Journey(
-                        id=str(uuid4()),
-                        journeyType="DRIVE_WALK_TRANSIT",
-                        segments=segments,
-                        departureTime=departure_time,
-                        arrivalTime=arrival_time,
-                        totalDurationSeconds=int(
-                            (arrival_time - departure_time).total_seconds()
-                        ),
-                        transferCount=max(0, transit_count - 1),
-                    )
+                    return build_journey(segments, departure_time)
                 except ValidationError as exc:
                     logger.warning(
                         "Rejecting journey due to validation error: %s",
