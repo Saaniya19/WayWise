@@ -1,152 +1,72 @@
-// xcode: set sdk=iOS
-
-import SwiftUI
-import GoogleMaps
 import CoreLocation
+import GoogleMaps
+import SwiftUI
 
 struct GoogleMapView: UIViewRepresentable {
+    let origin: PlannerPlace?
+    let destination: PlannerPlace?
+    let route: RouteResult?
 
-    let apiKey: String
-
-    // University of Waterloo
-    private let origin = CLLocationCoordinate2D(
-        latitude: 43.4723,
-        longitude: -80.5449
-    )
-
-    // Conestoga Mall
-    private let destination = CLLocationCoordinate2D(
-        latitude: 43.4977,
-        longitude: -80.5273
-    )
-
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> GMSMapView {
-
-        // MARK: Camera
-
-        let camera = GMSCameraPosition.camera(
-            withLatitude: 43.485,
-            longitude: -80.536,
-            zoom: 12.5
-        )
-
         let options = GMSMapViewOptions()
-        options.camera = camera
+        options.camera = GMSCameraPosition.camera(withLatitude: 43.485,
+                                                  longitude: -80.536, zoom: 12.5)
+        return GMSMapView(options: options)
+    }
 
-        let mapView = GMSMapView(options: options)
+    func updateUIView(_ map: GMSMapView, context: Context) {
+        let coordinator = context.coordinator
+        let places = [origin, destination]
+        let markers = [coordinator.origin, coordinator.destination]
+        var locationsChanged = false
 
+        for (place, marker) in zip(places, markers) {
+            guard let place else {
+                locationsChanged = locationsChanged || marker.map != nil
+                marker.map = nil
+                continue
+            }
+            locationsChanged = locationsChanged || marker.map == nil
+                || marker.position.latitude != place.coordinate.latitude
+                || marker.position.longitude != place.coordinate.longitude
+            marker.position = place.coordinate
+            marker.title = place.name
+            marker.map = map
+        }
 
-        // MARK: Origin Marker
-
-        let originMarker = GMSMarker()
-
-        originMarker.position = origin
-        originMarker.title = "University of Waterloo"
-        originMarker.snippet = "Origin"
-
-        originMarker.map = mapView
-
-
-        // MARK: Destination Marker
-
-        let destinationMarker = GMSMarker()
-
-        destinationMarker.position = destination
-        destinationMarker.title = "Conestoga Mall"
-        destinationMarker.snippet = "Destination"
-
-        destinationMarker.map = mapView
-
-
-        // MARK: Request Real Route
-
-        Task {
-
-            let service = RoutesService(
-                apiKey: apiKey
-            )
-
-            do {
-
-                let route = try await service.getDrivingRoute(
-                    from: origin,
-                    to: destination
-                )
-
-                print("Route received!")
-                print("Distance: \(route.distanceMeters) meters")
-                print("Duration: \(route.duration)")
-
-                await MainActor.run {
-
-                    drawRoute(
-                        route,
-                        on: mapView
-                    )
-
-                }
-
-            } catch {
-
-                print("Failed to get route:")
-                print(error)
-
+        let encodedPath = route?.encodedPolyline
+        if encodedPath != coordinator.encodedPath {
+            coordinator.encodedPath = encodedPath
+            coordinator.line.map = nil
+            if let encodedPath, let path = GMSPath(fromEncodedPath: encodedPath) {
+                coordinator.line.path = path
+                coordinator.line.strokeWidth = 6
+                coordinator.line.strokeColor = UIColor(red: 25 / 255, green: 101 / 255,
+                                                        blue: 215 / 255, alpha: 1)
+                coordinator.line.map = map
+                let padding = UIEdgeInsets(top: 155, left: 32, bottom: 125, right: 32)
+                map.animate(with: GMSCameraUpdate.fit(GMSCoordinateBounds(path: path),
+                                                      with: padding))
+                return
             }
         }
 
-        return mapView
-    }
-
-
-    func updateUIView(
-        _ uiView: GMSMapView,
-        context: Context
-    ) {
-
-    }
-
-
-    // MARK: - Draw Route
-
-    private func drawRoute(
-        _ route: RouteResult,
-        on mapView: GMSMapView
-    ) {
-
-        guard let path = GMSPath(
-            fromEncodedPath: route.encodedPolyline
-        ) else {
-
-            print("Could not decode route polyline.")
-            return
+        if locationsChanged, let center = destination?.coordinate ?? origin?.coordinate {
+            map.animate(toLocation: center)
         }
-
-        let polyline = GMSPolyline(path: path)
-
-        polyline.strokeWidth = 6
-
-        polyline.map = mapView
-
-
-        // Automatically zoom so entire route is visible
-
-        let bounds = GMSCoordinateBounds(path: path)
-
-        let cameraUpdate = GMSCameraUpdate.fit(
-            bounds,
-            withPadding: 60
-        )
-
-        mapView.animate(
-            with: cameraUpdate
-        )
     }
-}
 
-#Preview {
-    GoogleMapView(
-        apiKey: "AIzaSyAB-MaduXiNmQfmliW4wLzucOv-y5uP3_E"
-    )
-    .ignoresSafeArea()
+    final class Coordinator {
+        let origin = GMSMarker()
+        let destination = GMSMarker()
+        let line = GMSPolyline()
+        var encodedPath: String?
+
+        init() {
+            origin.icon = GMSMarker.markerImage(with: .systemBlue)
+            destination.icon = GMSMarker.markerImage(with: .systemRed)
+        }
+    }
 }
