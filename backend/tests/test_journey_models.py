@@ -211,6 +211,25 @@ def testWaitCannotHaveDistance(sampleWalkSegment):
         JourneySegment.model_validate(data)
 
 
+@pytest.mark.parametrize("kind", ["WAIT", "PARK", "DROP_OFF"])
+def test_stationary_segment_invariants(sampleWalkSegment, kind):
+    data = sampleWalkSegment.model_dump()
+    data.update(
+        kind=kind,
+        distanceMeters=None,
+        encodedPolyline=None,
+        endLocation={**data["startLocation"], "name": "Same coordinates"},
+    )
+    assert JourneySegment.model_validate(data).kind == kind
+
+    with pytest.raises(ValidationError, match="identical coordinates"):
+        JourneySegment.model_validate(
+            {**data, "endLocation": sampleWalkSegment.endLocation}
+        )
+    with pytest.raises(ValidationError, match="encodedPolyline=None"):
+        JourneySegment.model_validate({**data, "encodedPolyline": ""})
+
+
 def testValidTransitDetails():
     transitDetails = TransitDetails(
         agencyName="Grand River Transit",
