@@ -579,15 +579,19 @@ def compose_access_segments(
     if segment is None:
         return None
     if mode != TravelMode.DRIVE:
+        if not locations_match(
+            segment.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
+        ):
+            logger.debug("Rejecting access route: discontinuity at transit start")
+            return None
         return [segment]
 
     activity = _make_drive_access_activity(segment, requires_parking)
     if connector_route is None:
-        same_target = (
-            access_target.latitude == transit_start.latitude
-            and access_target.longitude == transit_start.longitude
+        target_within_tolerance = locations_match(
+            access_target, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
         )
-        if not same_target or not locations_match(
+        if not target_within_tolerance or not locations_match(
             activity.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
         ):
             logger.debug("Rejecting drive access: walking connector required")
@@ -603,6 +607,11 @@ def compose_access_segments(
     )
     if connector is None or not validate_continuity([activity, connector]):
         logger.debug("Rejecting drive access: invalid or disconnected walking connector")
+        return None
+    if not locations_match(
+        connector.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
+    ):
+        logger.debug("Rejecting walking connector: discontinuity at transit start")
         return None
     return [segment, activity, connector]
 

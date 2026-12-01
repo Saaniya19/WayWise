@@ -276,9 +276,14 @@ def test_compose_direct_journey_rejects_invalid_caller_inputs(
     ("mode", "kind"),
     [(TravelMode.WALK, "WALK"), (TravelMode.BICYCLE, "BIKE")],
 )
-def test_compose_access_segments_uses_actual_route_end(direct_route, mode, kind):
+@pytest.mark.parametrize(
+    ("end_offset", "expected"), [(0.00005, True), (0.0002, False)]
+)
+def test_compose_access_segments_uses_actual_route_end(
+    direct_route, mode, kind, end_offset, expected
+):
     direct_route.end_location = Location(
-        latitude=BOARDING.latitude + 0.0002,
+        latitude=BOARDING.latitude + end_offset,
         longitude=BOARDING.longitude,
     )
     with patch("app.services.journey_composer.get_routes") as get_routes:
@@ -291,6 +296,9 @@ def test_compose_access_segments_uses_actual_route_end(direct_route, mode, kind)
         )
 
     get_routes.assert_not_called()
+    if not expected:
+        assert segments is None
+        return
     assert segments is not None
     (segment,) = segments
     assert segment.kind == kind
@@ -350,10 +358,18 @@ def test_drive_access_uses_configured_parking_duration(direct_route, monkeypatch
     assert segments[-1].endTime == DEPARTURE_TIME + timedelta(seconds=135)
 
 
-@pytest.mark.parametrize("connector_start_offset", [0, 0.0002])
-def test_drive_access_parking_connector(driving_route, walking_route, connector_start_offset):
+@pytest.mark.parametrize(
+    ("start_offset", "end_offset", "expected"),
+    [(0, 0.00005, True), (0.0002, 0, False), (0, 0.0002, False)],
+)
+def test_drive_access_parking_connector(
+    driving_route, walking_route, start_offset, end_offset, expected
+):
     walking_route.start_location = PARKING.model_copy(
-        update={"latitude": PARKING.latitude + connector_start_offset}
+        update={"latitude": PARKING.latitude + start_offset}
+    )
+    walking_route.end_location = BOARDING.model_copy(
+        update={"latitude": BOARDING.latitude + end_offset}
     )
     segments = compose_access_segments(
         origin=ORIGIN,
@@ -365,7 +381,7 @@ def test_drive_access_parking_connector(driving_route, walking_route, connector_
         connector_route=walking_route,
     )
 
-    if connector_start_offset:
+    if not expected:
         assert segments is None
         return
     assert segments is not None
@@ -373,21 +389,44 @@ def test_drive_access_parking_connector(driving_route, walking_route, connector_
     assert (drive.kind, park.kind, walk.kind) == ("DRIVE", "PARK", "WALK")
     assert walk.startLocation == park.endLocation
     assert walk.startTime == park.endTime
-    assert walk.endLocation == BOARDING
+    assert walk.endLocation == walking_route.end_location
     assert walk.endTime == time_at(40)
 
 
-@pytest.mark.parametrize("parking_location", [PARKING, None])
-def test_drive_access_rejects_missing_connector(driving_route, parking_location):
-    # PARKING is close enough for route snapping and too far for continuity.
-    assert compose_access_segments(
+@pytest.mark.parametrize(
+    ("target_offset", "actual_offset", "expected"),
+    [
+        (0.00005, 0.00005, True),
+        (0.0002, 0.00005, False),
+        (0.00005, 0.0002, False),
+        (None, 0.0002, False),
+    ],
+)
+def test_drive_access_without_connector(
+    driving_route, target_offset, actual_offset, expected
+):
+    parking_location = (
+        BOARDING.model_copy(update={"latitude": BOARDING.latitude + target_offset})
+        if target_offset is not None
+        else None
+    )
+    driving_route.end_location = BOARDING.model_copy(
+        update={"latitude": BOARDING.latitude + actual_offset}
+    )
+    segments = compose_access_segments(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
         mode=TravelMode.DRIVE,
         route=driving_route,
         parking_location=parking_location,
-    ) is None
+    )
+    if not expected:
+        assert segments is None
+        return
+    assert segments is not None
+    assert [segment.kind for segment in segments] == ["DRIVE", "PARK"]
+    assert segments[-1].endLocation == driving_route.end_location
 
 
 @pytest.mark.parametrize("include_connector", [False, True])
