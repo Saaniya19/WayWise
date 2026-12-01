@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from haversine import haversine, Unit
 from uuid import uuid4
 from pydantic import ValidationError
@@ -91,6 +92,22 @@ def make_segment(
     )
     
 
+def _route_endpoints(
+    route: Route, origin: Location, destination: Location
+) -> tuple[Location, Location] | None:
+    start, end = route.start_location, route.end_location
+    if start is None or end is None:
+        logger.debug("Rejecting route: missing endpoints")
+        return None
+    if not (
+        locations_match(origin, start, GOOGLE_SNAPPING_TOLERANCE_METERS)
+        and locations_match(destination, end, GOOGLE_SNAPPING_TOLERANCE_METERS)
+    ):
+        logger.debug("Rejecting route: endpoint exceeds snapping tolerance")
+        return None
+    return start, end
+
+
 # validates an existing route and extracts its params before
 # passing them to make_segment()
 def make_route_segment(
@@ -105,37 +122,18 @@ def make_route_segment(
         route.duration_seconds is None
         or route.duration_seconds < 0
         or route.distance_meters is None
-        or route.start_location is None
-        or route.end_location is None
     ):
         return None
 
-    if not locations_match(
-        origin,
-        route.start_location,
-        GOOGLE_SNAPPING_TOLERANCE_METERS,
-    ):
-        logger.debug(
-            "Rejecting %s route: endpoint exceeds snapping tolerance",
-            kind,
-        )
+    endpoints = _route_endpoints(route, origin, destination)
+    if endpoints is None:
         return None
-
-    if not locations_match(
-        destination,
-        route.end_location,
-        GOOGLE_SNAPPING_TOLERANCE_METERS,
-    ):
-        logger.debug(
-            "Rejecting %s route: endpoint exceeds snapping tolerance",
-            kind,
-        )
-        return None
+    start, end = endpoints
 
     return make_segment(
         kind=kind,
-        start_location=route.start_location,
-        end_location=route.end_location,
+        start_location=start,
+        end_location=end,
         start_time=start_time,
         duration_seconds=route.duration_seconds,
         distance_meters=route.distance_meters,
@@ -152,6 +150,7 @@ def compose_walking_step(
         step.duration_seconds is None
         or step.duration_seconds < 0
         or step.distance_meters is None
+        or step.distance_meters < 0
         or step.start_location is None
         or step.end_location is None
     ):
@@ -211,6 +210,13 @@ def compose_transit_step(
         logger.debug(
             "Rejecting transit step: timestamps are not timezone-aware"
         )
+        return None
+
+    if (
+        (step.distance_meters is not None and step.distance_meters < 0)
+        or (details.stop_count is not None and details.stop_count < 0)
+    ):
+        logger.debug("Rejecting transit step: invalid distance or stop count")
         return None
 
     departure = details.departure_time.astimezone(
@@ -312,37 +318,15 @@ def compose_transit_segments(
     start_time: datetime,
 ) -> list[JourneySegment] | None:
 
-    if (
-        route.start_location is None
-        or route.end_location is None
-    ):
-        logger.debug(
-            "Rejecting transit route: missing route endpoints"
-        )
+    if start_time.utcoffset() is None:
+        raise ValueError("start_time must be timezone-aware")
+    endpoints = _route_endpoints(route, boarding_location, destination)
+    if endpoints is None:
         return None
-
-    if not locations_match(
-        boarding_location,
-        route.start_location,
-        GOOGLE_SNAPPING_TOLERANCE_METERS,
-    ):
-        logger.debug(
-            "Rejecting transit route: start exceeds snapping tolerance"
-        )
-        return None
-
-    if not locations_match(
-        destination,
-        route.end_location,
-        GOOGLE_SNAPPING_TOLERANCE_METERS,
-    ):
-        logger.debug(
-            "Rejecting transit route: end exceeds snapping tolerance"
-        )
-        return None
+    _, route_end = endpoints
 
     segments = []
-    current_time = start_time
+    current_time = start_time.astimezone(timezone.utc).replace(microsecond=0)
     current_location = boarding_location
     transit_count = 0
 
@@ -392,12 +376,18 @@ def compose_transit_segments(
 
     if not locations_match(
         current_location,
-        route.end_location,
+        route_end,
         SEGMENT_CONTINUITY_TOLERANCE_METERS,
     ):
         logger.debug(
             "Rejecting transit route: final endpoint discontinuity"
         )
+        return None
+
+    if not locations_match(
+        current_location, destination, GOOGLE_SNAPPING_TOLERANCE_METERS
+    ):
+        logger.debug("Rejecting transit route: actual end exceeds snapping tolerance")
         return None
 
     return segments
@@ -476,12 +466,20 @@ def validate_continuity(segments: list[JourneySegment]) -> bool:
 def build_journey(
     segments: list[JourneySegment],
     departure_time: datetime,
-) -> Journey:
-    """Assemble a nonempty sequence whose continuity was checked by the caller."""
+) -> Journey | None:
+    """Assemble a nonempty sequence, or return None if it is disconnected."""
     if not segments:
         raise ValueError("A journey requires at least one segment")
 
+    if not validate_continuity(segments):
+        logger.debug("Rejecting journey: discontinuity before walking merge")
+        return None
+
     merged_segments = merge_walking_segments(segments)
+    if not validate_continuity(merged_segments):
+        logger.debug("Rejecting journey: discontinuity after walking merge")
+        return None
+
     arrival_time = merged_segments[-1].endTime
     transit_count = sum(segment.kind == "TRANSIT" for segment in merged_segments)
 
@@ -503,6 +501,132 @@ _MOVEMENT_KINDS: dict[TravelMode, SegmentKind] = {
 }
 
 
+def _compose_movement_segment(
+    *,
+    origin: Location,
+    destination: Location,
+    start_time: datetime,
+    mode: TravelMode,
+    route: Route,
+    time_parameter: str = "start_time",
+) -> JourneySegment | None:
+    if start_time.utcoffset() is None:
+        raise ValueError(f"{time_parameter} must be timezone-aware")
+
+    start_time = start_time.astimezone(timezone.utc).replace(microsecond=0)
+    if any(step.mode != mode for leg in route.legs for step in leg.segments):
+        logger.debug("Rejecting movement route: step mode differs from requested mode")
+        return None
+
+    try:
+        return make_route_segment(
+            route, _MOVEMENT_KINDS[mode], origin, destination, start_time
+        )
+    except ValidationError:
+        logger.debug("Rejecting movement route: invalid segment fields")
+        return None
+
+
+def _make_drive_access_activity(
+    drive_segment: JourneySegment, requires_parking: bool
+) -> JourneySegment:
+    return make_segment(
+        kind="PARK" if requires_parking else "DROP_OFF",
+        start_location=drive_segment.endLocation,
+        end_location=drive_segment.endLocation,
+        start_time=drive_segment.endTime,
+        duration_seconds=(
+            PARKING_DURATION_SECONDS
+            if requires_parking
+            else DROP_OFF_ACCESS_BUFFER_SECONDS
+        ),
+    )
+
+
+def compose_access_segments(
+    *,
+    origin: Location,
+    transit_start: Location,
+    start_time: datetime,
+    mode: TravelMode,
+    route: Route,
+    requires_parking: bool = True,
+    parking_location: Location | None = None,
+    connector_route: Route | None = None,
+) -> list[JourneySegment] | None:
+    """Build access to transit from one supplied route."""
+    if mode not in _MOVEMENT_KINDS:
+        raise ValueError(f"Unsupported access mode: {mode}")
+    if (parking_location is not None or connector_route is not None) and (
+        mode != TravelMode.DRIVE or not requires_parking
+    ):
+        raise ValueError("Parking options require DRIVE access with parking")
+
+    access_target = parking_location if parking_location is not None else transit_start
+    segment = _compose_movement_segment(
+        origin=origin, destination=access_target, start_time=start_time,
+        mode=mode, route=route,
+    )
+    if segment is None:
+        return None
+    if mode != TravelMode.DRIVE:
+        return [segment]
+
+    activity = _make_drive_access_activity(segment, requires_parking)
+    if connector_route is None:
+        same_target = (
+            access_target.latitude == transit_start.latitude
+            and access_target.longitude == transit_start.longitude
+        )
+        if not same_target or not locations_match(
+            activity.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
+        ):
+            logger.debug("Rejecting drive access: walking connector required")
+            return None
+        return [segment, activity]
+
+    connector = _compose_movement_segment(
+        origin=activity.endLocation,
+        destination=transit_start,
+        start_time=activity.endTime,
+        mode=TravelMode.WALK,
+        route=connector_route,
+    )
+    if connector is None or not validate_continuity([activity, connector]):
+        logger.debug("Rejecting drive access: invalid or disconnected walking connector")
+        return None
+    return [segment, activity, connector]
+
+
+def compose_post_transit_segments(
+    *,
+    origin: Location,
+    destination: Location,
+    start_time: datetime,
+    mode: TravelMode,
+    route: Route,
+) -> list[JourneySegment] | None:
+    """Build one movement segment from the end of the transit portion."""
+    if mode not in _MOVEMENT_KINDS:
+        raise ValueError(f"Unsupported post-transit mode: {mode}")
+
+    segment = _compose_movement_segment(
+        origin=origin,
+        destination=destination,
+        start_time=start_time,
+        mode=mode,
+        route=route,
+    )
+    if segment is None:
+        return None
+    if not locations_match(
+        origin, segment.startLocation, SEGMENT_CONTINUITY_TOLERANCE_METERS
+    ):
+        logger.debug("Rejecting post-transit route: discontinuity at start")
+        return None
+    return [segment]
+
+
 def compose_direct_journey(
     *,
     origin: Location,
@@ -512,24 +636,91 @@ def compose_direct_journey(
     route: Route,
 ) -> Journey | None:
     """Build one non-transit journey from a supplied route."""
-    kind = _MOVEMENT_KINDS.get(mode)
-    if kind is None:
+    if mode not in _MOVEMENT_KINDS:
         raise ValueError(f"Unsupported direct journey mode: {mode}")
-    if departure_time.utcoffset() is None:
-        raise ValueError("departure_time must be timezone-aware")
-
-    departure_time = departure_time.astimezone(timezone.utc).replace(microsecond=0)
-    if any(step.mode != mode for leg in route.legs for step in leg.segments):
-        logger.debug("Rejecting direct route: step mode differs from requested mode")
+    segment = _compose_movement_segment(
+        origin=origin, destination=destination, start_time=departure_time,
+        mode=mode, route=route, time_parameter="departure_time",
+    )
+    if segment is None:
         return None
 
     try:
-        segment = make_route_segment(route, kind, origin, destination, departure_time)
-        if segment is None:
-            return None
-        return build_journey([segment], departure_time)
+        return build_journey([segment], segment.startTime)
     except ValidationError:
         logger.debug("Rejecting direct route: invalid segment or journey fields")
+        return None
+
+
+def _valid_access_order(segments: list[JourneySegment]) -> bool:
+    kinds = [segment.kind for segment in segments]
+    groups = tuple(kind for kind, _ in groupby(kinds))
+    if groups in ((), ("WALK",), ("BIKE",)):
+        return True
+    for activity in ("PARK", "DROP_OFF"):
+        if kinds.count(activity) == 1 and groups in (
+            ("DRIVE", activity), ("DRIVE", activity, "WALK")
+        ):
+            return True
+    return False
+
+
+def compose_multimodal_journey(
+    *,
+    origin: Location,
+    destination: Location,
+    departure_time: datetime,
+    transit_segments: list[JourneySegment],
+    access_segments: list[JourneySegment] | None = None,
+    post_transit_segments: list[JourneySegment] | None = None,
+) -> Journey | None:
+    """Assemble one journey from selected access, transit, and final segments."""
+    if departure_time.utcoffset() is None:
+        raise ValueError("departure_time must be timezone-aware")
+    departure_time = departure_time.astimezone(timezone.utc).replace(microsecond=0)
+
+    access = access_segments or []
+    final = post_transit_segments or []
+    transit_kinds = [segment.kind for segment in transit_segments]
+    final_kinds = {segment.kind for segment in final}
+    if (
+        not _valid_access_order(access)
+        or "TRANSIT" not in transit_kinds
+        or any(kind not in ("WALK", "WAIT", "TRANSIT") for kind in transit_kinds)
+        or (final_kinds and final_kinds not in ({"WALK"}, {"DRIVE"}, {"BIKE"}))
+        or any(
+            kind == "WAIT" and transit_kinds[index + 1:index + 2] != ["TRANSIT"]
+            for index, kind in enumerate(transit_kinds)
+        )
+    ):
+        logger.debug("Rejecting journey: invalid portion order or missing transit ride")
+        return None
+
+    segments = [*access, *transit_segments, *final]
+    if not (
+        locations_match(origin, segments[0].startLocation, GOOGLE_SNAPPING_TOLERANCE_METERS)
+        and locations_match(destination, segments[-1].endLocation, GOOGLE_SNAPPING_TOLERANCE_METERS)
+    ):
+        logger.debug("Rejecting journey: actual endpoint exceeds snapping tolerance")
+        return None
+    if len({segment.id for segment in segments}) != len(segments):
+        logger.debug("Rejecting journey: duplicate segment IDs before walking merge")
+        return None
+    if any(
+        segment.kind in ("WAIT", "PARK", "DROP_OFF")
+        and (
+            segment.encodedPolyline is not None
+            or not locations_match(segment.startLocation, segment.endLocation, 0)
+        )
+        for segment in segments
+    ):
+        logger.debug("Rejecting journey: stationary segment contains movement")
+        return None
+
+    try:
+        return build_journey(segments, departure_time)
+    except ValidationError:
+        logger.debug("Rejecting journey: invalid segment or journey fields")
         return None
 
 
@@ -581,17 +772,7 @@ def compose_journey(
             continue
 
         # 2. Construct parking or drop-off segment.
-        stationary_segment = make_segment(
-            kind="PARK" if requires_parking else "DROP_OFF",
-            start_location=drive_segment.endLocation,
-            end_location=drive_segment.endLocation,
-            start_time=drive_segment.endTime,
-            duration_seconds=(
-                PARKING_DURATION_SECONDS
-                if requires_parking
-                else DROP_OFF_ACCESS_BUFFER_SECONDS
-            ),
-        )
+        stationary_segment = _make_drive_access_activity(drive_segment, requires_parking)
 
         # 3. Generate walking options.
         walking_options = []
@@ -663,17 +844,15 @@ def compose_journey(
 
                 segments.extend(transit_segments)
 
-                if not validate_continuity(segments):
-                    logger.debug("Rejecting journey: discontinuity between segments")
-                    continue
-
                 try:
-                    return build_journey(segments, departure_time)
+                    journey = build_journey(segments, departure_time)
                 except ValidationError as exc:
                     logger.warning(
                         "Rejecting journey due to validation error: %s",
                         exc,
                     )
                     continue
+                if journey is not None:
+                    return journey
 
     return None
