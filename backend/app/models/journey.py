@@ -92,11 +92,22 @@ class JourneySegment(BaseModel):
                 "Only TRANSIT segments can include transitDetails"
             )
 
-        # Waiting and parking are stationary activities
+        # Stationary activities have no movement data.
         if self.kind in ("WAIT", "PARK", "DROP_OFF"):
             if self.distanceMeters is not None:
                 raise ValueError(
                     "WAIT, PARK, and DROP_OFF segments must have distanceMeters=None"
+                )
+            if self.encodedPolyline is not None:
+                raise ValueError(
+                    "WAIT, PARK, and DROP_OFF segments must have encodedPolyline=None"
+                )
+            if (
+                self.startLocation.latitude != self.endLocation.latitude
+                or self.startLocation.longitude != self.endLocation.longitude
+            ):
+                raise ValueError(
+                    "WAIT, PARK, and DROP_OFF segments must have identical coordinates"
                 )
 
         return self

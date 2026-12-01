@@ -37,8 +37,12 @@ def merge_polylines(
         )
         return None
 
-    first_points = polyline.decode(first)
-    second_points = polyline.decode(second)
+    try:
+        first_points = polyline.decode(first)
+        second_points = polyline.decode(second)
+    except (IndexError, OverflowError):
+        logger.debug("Cannot merge polylines: malformed segment geometry")
+        return None
 
     # Avoid duplicating the shared endpoint.
     if first_points and second_points:
@@ -471,6 +475,11 @@ def build_journey(
     if not segments:
         raise ValueError("A journey requires at least one segment")
 
+    # model_copy(update=...) can bypass validation on existing instances.
+    for segment in segments:
+        if segment.kind in ("WAIT", "PARK", "DROP_OFF"):
+            JourneySegment.model_validate(segment.model_dump())
+
     if not validate_continuity(segments):
         logger.debug("Rejecting journey: discontinuity before walking merge")
         return None
@@ -706,17 +715,6 @@ def compose_multimodal_journey(
     if len({segment.id for segment in segments}) != len(segments):
         logger.debug("Rejecting journey: duplicate segment IDs before walking merge")
         return None
-    if any(
-        segment.kind in ("WAIT", "PARK", "DROP_OFF")
-        and (
-            segment.encodedPolyline is not None
-            or not locations_match(segment.startLocation, segment.endLocation, 0)
-        )
-        for segment in segments
-    ):
-        logger.debug("Rejecting journey: stationary segment contains movement")
-        return None
-
     try:
         return build_journey(segments, departure_time)
     except ValidationError:

@@ -127,6 +127,37 @@ def test_build_journey_merges_walks_without_mutating_inputs():
     assert [segment.model_dump() for segment in segments] == original_segments
 
 
+@pytest.mark.parametrize("malformed_index", [0, 1])
+def test_build_journey_omits_malformed_merged_geometry(malformed_index):
+    segments = [
+        make_segment(
+            "WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60, 80,
+            encoded_polyline=polyline.encode([
+                (ORIGIN.latitude, ORIGIN.longitude),
+                (BOARDING.latitude, BOARDING.longitude),
+            ]),
+        ),
+        make_segment(
+            "WALK", BOARDING, DESTINATION, DEPARTURE_TIME + timedelta(seconds=60), 90, 100,
+            encoded_polyline=polyline.encode([
+                (BOARDING.latitude, BOARDING.longitude),
+                (DESTINATION.latitude, DESTINATION.longitude),
+            ]),
+        ),
+    ]
+    segments[malformed_index] = segments[malformed_index].model_copy(
+        update={"encodedPolyline": "?"}
+    )
+
+    journey = build_journey(segments, DEPARTURE_TIME)
+
+    assert journey is not None
+    (walk,) = journey.segments
+    assert walk.encodedPolyline is None
+    assert walk.durationSeconds == 150
+    assert walk.distanceMeters == 180
+
+
 def test_build_journey_rejects_disconnected_walks():
     first = make_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
     disconnected_start = BOARDING.model_copy(
@@ -488,6 +519,21 @@ def test_compose_multimodal_journey_without_optional_portions(transit_route):
     assert journey.totalDurationSeconds == 1800
 
 
+def test_compose_multimodal_journey_revalidates_copied_wait(transit_route):
+    transit = compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40))
+    assert transit is not None
+    wait, ride, walk = transit
+    assert wait.kind == "WAIT"
+    invalid_wait = wait.model_copy(update={"encodedPolyline": "??"})
+
+    assert compose_multimodal_journey(
+        origin=BOARDING,
+        destination=DESTINATION,
+        departure_time=time_at(40),
+        transit_segments=[invalid_wait, ride, walk],
+    ) is None
+
+
 @pytest.mark.parametrize(
     "problem", ["missing_ride", "drive_between_rides", "disconnected_final", "wrong_destination"]
 )
@@ -704,15 +750,41 @@ def run_composer(
 
         return journey, mock_get_routes
 
+def compose_selected_drive_journey(driving_route, walking_route, transit_route):
+    access = compose_access_segments(
+        origin=ORIGIN,
+        transit_start=BOARDING,
+        start_time=DEPARTURE_TIME,
+        mode=TravelMode.DRIVE,
+        route=driving_route,
+        parking_location=PARKING,
+        connector_route=walking_route,
+    )
+    if access is None:
+        return None
+
+    transit = compose_transit_segments(
+        transit_route, access[-1].endLocation, DESTINATION, access[-1].endTime
+    )
+    if transit is None:
+        return None
+
+    return compose_multimodal_journey(
+        origin=ORIGIN,
+        destination=DESTINATION,
+        departure_time=DEPARTURE_TIME,
+        access_segments=access,
+        transit_segments=transit,
+    )
+
+
 def test_successful_journey(
     driving_route,
     walking_route,
     transit_route,
 ):
-    journey, mock = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
@@ -737,8 +809,6 @@ def test_successful_journey(
     assert journey.totalDurationSeconds == 5100
     assert journey.transferCount == 0
 
-    assert mock.call_count == 3
-    
 
 def test_drive_transit_without_walking(driving_route, transit_route):
     driving_route.end_location = BOARDING
@@ -764,10 +834,8 @@ def test_transit_details_propagation(
     walking_route,
     transit_route,
 ):
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
@@ -794,10 +862,8 @@ def test_parking_duration(
     walking_route,
     transit_route,
 ):
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
@@ -819,10 +885,8 @@ def test_waiting_duration(
     walking_route,
     transit_route,
 ):
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
@@ -873,10 +937,8 @@ def test_chronological_consistency(
     walking_route,
     transit_route,
 ):
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
@@ -920,6 +982,7 @@ def test_transit_request_departure_time(
 
     assert journey is not None
 
+    assert mock.call_count == 3
     transit_call = next(
         call for call in mock.call_args_list
         if call.kwargs["mode"] == TravelMode.TRANSIT
@@ -961,10 +1024,8 @@ def test_train_feasibility(
     details.departure_time = time_at(train_departure)
     details.arrival_time = time_at(train_departure + 30)
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     if expected_feasible:
@@ -1025,10 +1086,8 @@ def test_intermediate_connection(
     # Replace the final walking segment with a bus ride.
     transit_route.legs[0].segments[1] = second_ride
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     if expected_feasible:
@@ -1091,10 +1150,8 @@ def test_missing_driving_data(
 ):
     setattr(driving_route, missing_field, None)
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is None
@@ -1123,10 +1180,8 @@ def test_missing_transit_data(
 
     setattr(details, missing_field, None)
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is None
@@ -1142,10 +1197,8 @@ def test_disconnected_driving_route(
         longitude=-79.0,
     )
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is None
@@ -1163,10 +1216,8 @@ def test_disconnected_transit_route(
         longitude=-79.0,
     )
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is None
@@ -1189,10 +1240,8 @@ def test_merge_consecutive_walking_segments(
         0, extra_walk
     )
 
-    journey, _ = run_composer(
-        [driving_route],
-        [walking_route],
-        [transit_route],
+    journey = compose_selected_drive_journey(
+        driving_route, walking_route, transit_route
     )
 
     assert journey is not None
