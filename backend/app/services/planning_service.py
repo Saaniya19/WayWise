@@ -6,12 +6,14 @@ from app.models.planning import PlanningRequest, PlanningResponse
 
 
 async def planJourney(
-    request: PlanningRequest
+    request: PlanningRequest,
+    *,
+    request_id: str | None = None,
 ) -> PlanningResponse:
     departureTime = datetime.now(timezone.utc)
 
     return PlanningResponse(
-        requestId=str(uuid4()),
+        requestId=request_id if request_id is not None else str(uuid4()),
         departureTime=departureTime,
         journeys=[],
         isPartial=False,

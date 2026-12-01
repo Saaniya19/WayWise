@@ -23,3 +23,6 @@ SEGMENT_CONTINUITY_TOLERANCE_METERS = int(
 PARKING_DURATION_SECONDS = int(
     os.getenv("PARKING_DURATION_SECONDS", "120")
 )
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+LOG_FORMAT = os.getenv("LOG_FORMAT", "console").strip().lower()

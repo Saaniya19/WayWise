@@ -21,7 +21,7 @@ Example successful response (already implemented during scaffolding):
 {"status": "ok"}
 ```
 
-## POST /plan (not yet implemented)
+## POST /plan (routing integration pending)
 
 Purpose: Accept a planning request and return one or more multimodal journeys.
 
@@ -32,6 +32,11 @@ Purpose: Accept a planning request and return one or more multimodal journeys.
 ### Response schema
 
 [Define PlanningResponse, journeys, segment mode, endpoints, times, distance, geometry, source and errors.]
+
+The backend sets `X-Request-ID` to a fresh UUID v4 on each planning response,
+including validation and error responses. The successful response's existing
+`requestId` field carries the same value. Send this ID when reporting an issue
+so the request can be matched to backend logs.
 
 ### Illustrative JSON example (NOT FINAL)
 
