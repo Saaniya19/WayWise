@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pydantic import ValidationError
 
 from app.models.planning import (
+    NO_LIMIT,
     DrivingConstraint,
     TransitConstraint,
     TravelConstraints,
@@ -40,6 +41,15 @@ def testZeroDrivingLimitBecomesNone():
     )
     assert constraint.maxInitialSeconds is None
     assert constraint.maxFinalSeconds == 600
+
+
+@pytest.mark.parametrize("limitType, field", [
+    ("TIME", "maxInitialSeconds"),
+    ("DISTANCE", "maxFinalKm"),
+])
+def testNoLimitAccepted(limitType, field):
+    constraint = DrivingConstraint(limitType=limitType, **{field: NO_LIMIT})
+    assert getattr(constraint, field) == NO_LIMIT
 
 
 def testAllZeroDrivingLimitsInvalid():

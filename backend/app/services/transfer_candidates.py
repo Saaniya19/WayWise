@@ -2,6 +2,7 @@
 (ACCESS) and destination (EGRESS).'''
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -18,7 +19,7 @@ from app.models.candidates import (
 )
 from app.models.catalogue import TransitCatalogue
 from app.models.common import Location
-from app.models.planning import TravelConstraints
+from app.models.planning import NO_LIMIT, TravelConstraints
 from app.models.routing import TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import (
@@ -94,6 +95,9 @@ def _driving_limit(
 
 def straight_line_radius_km(limit: DrivingLimit) -> float:
     """Farthest straight-line distance a station can be within the limit."""
+    if limit.value == NO_LIMIT:
+        return math.inf
+
     if limit.limitType == "DISTANCE":
         return limit.value
 
@@ -107,6 +111,9 @@ def _within_limit(
     # Distance uses Google's chosen (fastest) route, not the shortest.
     if distance.routeStatus != "OK" or distance.durationSeconds is None:
         return False
+
+    if limit.value == NO_LIMIT:
+        return True
 
     if limit.limitType == "TIME":
         # Same tolerance as the constraint filter.

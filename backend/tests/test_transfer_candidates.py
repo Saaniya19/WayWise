@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from app.models.candidates import TransferCandidateDistance, TransitStation
 from app.models.common import Location
 from app.models.candidates import DrivingLimit
-from app.models.planning import DrivingConstraint, TravelConstraints
+from app.models.planning import NO_LIMIT, DrivingConstraint, TravelConstraints
 from app.models.routing import TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import GoogleRoutesError
@@ -221,6 +221,21 @@ def test_straight_line_radius(limit_type, limit, expected_km):
     radius = straight_line_radius_km(
         DrivingLimit(value=limit, limitType=limit_type))
     assert radius == pytest.approx(expected_km)
+
+
+@pytest.mark.parametrize("limits", [
+    time_limits(initial=NO_LIMIT, parking=False),
+    distance_limits(initial=NO_LIMIT, parking=False),
+])
+def test_no_limit_keeps_every_routable_station(limits):
+    far = station("GO:FAR", 45.4215, -75.6972)  # Ottawa, ~400 km
+    matrix = FakeMatrix(unreachable={"GO:UN"})
+    result = find_origin_candidates(
+        ORIGIN, limits, stations=STATIONS + [far], route_matrix=matrix)
+
+    [call] = matrix.calls
+    assert len(call["stations"]) == len(STATIONS) + 1
+    assert set(ids(result)) == {"GO:KI", "GO:GL", "GO:ML", "GO:OS", "GO:FAR"}
 
 
 VALID_CATALOGUE = {
