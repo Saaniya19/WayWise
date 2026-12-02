@@ -30,6 +30,11 @@ Check `http://127.0.0.1:8000/health` for `{"status":"ok"}`. Stop the server with
 
 Copy `backend/.env.example` to `backend/.env` only when a local configuration value is needed. Never commit real keys, tokens, or `.env` files. The `backend/.env` file is intended for local use only.
 
+WayWise structured logs default to `LOG_LEVEL=INFO` and `LOG_FORMAT=console`. Set
+`LOG_LEVEL=DEBUG` for more detail or `LOG_FORMAT=json` for one JSON object per
+line. Export these variables before starting Uvicorn or pass `--env-file .env`
+to Uvicorn to load them from a local file.
+
 ## Open the iOS app
 
 Open the existing `.xcodeproj` inside `ios/WayWiseSwift/` in Xcode, select a simulator, then build/run. The current iOS app is a prototype and may evolve as frontend tickets are implemented. Do not create a second Xcode project.

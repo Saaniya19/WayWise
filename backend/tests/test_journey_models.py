@@ -8,7 +8,49 @@ from app.models.journey import (
     TransitDetails,
     JourneySegment,
     Journey,
+    derive_journey_type,
 )
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        (("WALK",), "WALK_ONLY"),
+        (("DRIVE",), "DRIVE_ONLY"),
+        (("BIKE",), "BIKE_ONLY"),
+        (("TRANSIT",), "TRANSIT_ONLY"),
+        (("WALK", "TRANSIT"), "WALK_TRANSIT"),
+        (("DRIVE", "WALK"), "DRIVE_WALK"),
+        (("DRIVE", "TRANSIT"), "DRIVE_TRANSIT"),
+        (("DRIVE", "WALK", "TRANSIT"), "DRIVE_WALK_TRANSIT"),
+        (("BIKE", "WALK"), "BIKE_WALK"),
+        (("BIKE", "TRANSIT"), "BIKE_TRANSIT"),
+        (("BIKE", "WALK", "TRANSIT"), "BIKE_WALK_TRANSIT"),
+        (("DRIVE", "BIKE", "TRANSIT"), "DRIVE_BIKE_TRANSIT"),
+        (("DRIVE", "BIKE", "WALK", "TRANSIT"), "DRIVE_BIKE_WALK_TRANSIT"),
+    ],
+)
+def test_derive_journey_type(kinds, expected):
+    assert derive_journey_type(kinds) == expected
+
+
+def test_derive_journey_type_uses_only_distinct_movement_kinds():
+    kinds = ("BIKE", "DROP_OFF", "TRANSIT", "WAIT", "DRIVE", "PARK", "TRANSIT")
+    assert derive_journey_type(iter(kinds)) == "DRIVE_BIKE_TRANSIT"
+
+
+@pytest.mark.parametrize(
+    ("kinds", "movement"),
+    [
+        ((), "none"),
+        (("WAIT", "PARK", "DROP_OFF"), "none"),
+        (("DRIVE", "BIKE"), "BIKE, DRIVE"),
+        (("DRIVE", "WALK", "BIKE"), "BIKE, DRIVE, WALK"),
+    ],
+)
+def test_derive_journey_type_rejects_unsupported_movement(kinds, movement):
+    with pytest.raises(ValueError, match=f"^Unsupported journey movement kinds: {movement}$"):
+        derive_journey_type(kinds)
 
 
 @pytest.fixture
@@ -169,6 +211,25 @@ def testWaitCannotHaveDistance(sampleWalkSegment):
         JourneySegment.model_validate(data)
 
 
+@pytest.mark.parametrize("kind", ["WAIT", "PARK", "DROP_OFF"])
+def test_stationary_segment_invariants(sampleWalkSegment, kind):
+    data = sampleWalkSegment.model_dump()
+    data.update(
+        kind=kind,
+        distanceMeters=None,
+        encodedPolyline=None,
+        endLocation={**data["startLocation"], "name": "Same coordinates"},
+    )
+    assert JourneySegment.model_validate(data).kind == kind
+
+    with pytest.raises(ValidationError, match="identical coordinates"):
+        JourneySegment.model_validate(
+            {**data, "endLocation": sampleWalkSegment.endLocation}
+        )
+    with pytest.raises(ValidationError, match="encodedPolyline=None"):
+        JourneySegment.model_validate({**data, "encodedPolyline": ""})
+
+
 def testValidTransitDetails():
     transitDetails = TransitDetails(
         agencyName="Grand River Transit",
@@ -237,6 +298,17 @@ def testInvalidJourneyFields(sampleJourney, field, value):
     data[field] = value
 
     with pytest.raises(ValidationError):
+        Journey.model_validate(data)
+
+
+def test_drive_transit_journey_rejects_label_that_includes_walking(sampleJourney):
+    data = sampleJourney.model_dump()
+    data["segments"][0]["kind"] = "DRIVE"
+    data["journeyType"] = "DRIVE_TRANSIT"
+    assert Journey.model_validate(data).journeyType == "DRIVE_TRANSIT"
+
+    data["journeyType"] = "DRIVE_WALK_TRANSIT"
+    with pytest.raises(ValidationError, match=r"journeyType must be DRIVE_TRANSIT\b"):
         Journey.model_validate(data)
 
 

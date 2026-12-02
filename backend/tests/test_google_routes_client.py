@@ -85,3 +85,17 @@ def test_request_field_mask(mock_post, mode, monkeypatch):
     else:
         assert "routes.legs.steps.transitDetails" not in field_mask.split(",")
 
+
+
+@patch("app.services.google_routes_client.requests.post")
+def test_routes_timeout_comes_from_config(mock_post, monkeypatch):
+    from app.config import GOOGLE_ROUTES_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "fake-key")
+    mock_post.return_value = Mock(
+        status_code=200, json=Mock(return_value={"routes": []}),
+        raise_for_status=Mock())
+
+    get_routes(ORIGIN, DESTINATION, TravelMode.DRIVE)
+
+    assert mock_post.call_args.kwargs["timeout"] == GOOGLE_ROUTES_TIMEOUT_SECONDS
