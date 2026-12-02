@@ -10,8 +10,8 @@ from datetime import datetime
 from typing import Any
 
 from app.models.candidates import (
-    AccessMode,
     CandidateEnd,
+    RouteStatus,
     TransferCandidateDistance,
     TransitStation,
 )
@@ -103,6 +103,9 @@ def parse_transit_details(data: dict | None) -> TransitDetails | None:
         or transit_line.get("name"),
         agency_name=agencies[0].get("name") if agencies else None,
         vehicle_type=vehicle.get("type"),
+        route_short_name=transit_line.get("nameShort"),
+        headsign=data.get("headsign"),
+        stop_count=data.get("stopCount"),
     )
 
 
@@ -117,6 +120,15 @@ def normalize_segment(data: dict[str, Any]) -> Segment:
         distance_meters=data.get("distanceMeters"),
         transit_details=parse_transit_details(
             data.get("transitDetails")
+        ),
+        start_location=parse_coordinates(
+            data.get("startLocation")
+        ),
+        end_location=parse_coordinates(
+            data.get("endLocation")
+        ),
+        encoded_polyline=(data.get("polyline") or {}).get(
+            "encodedPolyline"
         ),
     )
 
@@ -149,11 +161,22 @@ def normalize_route(data: dict[str, Any]) -> Route:
         else 0
     )
 
+    raw_legs = data.get("legs") or []
+
     return Route(
         duration_seconds=parse_duration(data.get("duration")),
         distance_meters=data.get("distanceMeters"),
         legs=legs,
         transfer_count=transfer_count,
+        start_location=parse_coordinates(
+            raw_legs[0].get("startLocation")
+        ) if raw_legs else None,
+        end_location=parse_coordinates(
+            raw_legs[-1].get("endLocation")
+        ) if raw_legs else None,
+        encoded_polyline=(data.get("polyline") or {}).get(
+            "encodedPolyline"
+        ),
     )
 
 
@@ -178,43 +201,73 @@ def normalize_routes(response: dict[str, Any]) -> RouteResult:
     return RouteResult(routes=routes, warnings=warnings)
 
 
+class RouteMatrixResponseError(ValueError):
+    """Google's Route Matrix response doesn't match the request."""
+
+
+def _matrix_position(item: dict[str, Any], end: CandidateEnd, count: int) -> int:
+    key = "destinationIndex" if end == "ACCESS" else "originIndex"
+    # Google omits zero-valued fields, so a missing index means 0.
+    position = item.get(key, 0)
+
+    if not isinstance(position, int) or not 0 <= position < count:
+        raise RouteMatrixResponseError(
+            f"Route Matrix returned invalid {key}: {position!r}"
+        )
+
+    return position
+
+
+def _route_status(item: dict[str, Any]) -> RouteStatus:
+    if (item.get("status") or {}).get("code", 0) != 0:
+        return "ERROR"
+
+    if item.get("condition") == "ROUTE_EXISTS":
+        return "OK"
+
+    if item.get("condition") == "ROUTE_NOT_FOUND":
+        return "NO_ROUTE"
+
+    return "ERROR"
+
+
 def normalize_route_matrix(
     data: list[dict[str, Any]],
     end: CandidateEnd,
-    mode: AccessMode,
+    mode: TravelMode,
     stations: list[TransitStation],
 ) -> list[TransferCandidateDistance]:
     """Convert a Route Matrix response into TransferCandidateDistances."""
-    distances = []
+    by_position: dict[int, TransferCandidateDistance] = {}
 
     for item in data:
-        # Google identifies each station by its position in the request:
-        # the destination at the ORIGIN end, the origin at the
-        # DESTINATION end.
-        position = (
-            item.get("destinationIndex", 0) if end == "ORIGIN"
-            else item.get("originIndex", 0)
-        )
-        status_code = (item.get("status") or {}).get("code", 0)
-        route_exists = (
-            status_code == 0
-            and item.get("condition") == "ROUTE_EXISTS"
-        )
+        position = _matrix_position(item, end, len(stations))
 
-        distances.append(
-            TransferCandidateDistance(
-                station=stations[position],
-                end=end,
-                mode=mode,
-                routeExists=route_exists,
-                durationSeconds=(
-                    parse_duration(item.get("duration"))
-                    if route_exists else None
-                ),
-                distanceMeters=(
-                    item.get("distanceMeters") if route_exists else None
-                ),
+        if position in by_position:
+            raise RouteMatrixResponseError(
+                f"Route Matrix returned station {position} more than once"
             )
+
+        status = _route_status(item)
+        ok = status == "OK"
+
+        # Google also omits zero durations and distances.
+        by_position[position] = TransferCandidateDistance(
+            station=stations[position],
+            end=end,
+            mode=mode,
+            routeStatus=status,
+            durationSeconds=(
+                parse_duration(item.get("duration", "0s")) if ok else None
+            ),
+            distanceMeters=item.get("distanceMeters", 0) if ok else None,
         )
 
-    return distances
+    missing = set(range(len(stations))) - set(by_position)
+
+    if missing:
+        raise RouteMatrixResponseError(
+            f"Route Matrix response is missing stations {sorted(missing)}"
+        )
+
+    return [by_position[i] for i in range(len(stations))]

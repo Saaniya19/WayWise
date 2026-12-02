@@ -3,33 +3,38 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.models.common import Location
+from app.models.routing import TravelMode
 
 
-# ORIGIN: origin -> station. DESTINATION: station -> destination.
-CandidateEnd = Literal["ORIGIN", "DESTINATION"]
+# ACCESS: origin -> station. EGRESS: station -> destination.
+CandidateEnd = Literal["ACCESS", "EGRESS"]
 
-AccessMode = Literal["DRIVE"]
+# NO_ROUTE: no road between the points. ERROR: Google couldn't evaluate it.
+RouteStatus = Literal["OK", "NO_ROUTE", "ERROR"]
+
+ParkingStatus = Literal["free", "paid_only", "unknown", "none"]
 
 
 class TransitStation(BaseModel):
-    """A station from the transit catalogue, with its best-known parking."""
     id: str
     name: str
     location: Location
     services: list[str] = Field(default_factory=list)
-    parkingStatus: str = "unknown"
-    parkingSiteId: str | None = None
+    parkingStatus: ParkingStatus = "unknown"
+
+
+class DrivingLimit(BaseModel):
+    value: float
+    limitType: Literal["TIME", "DISTANCE"]  # seconds or kilometres
 
 
 class TransferCandidateDistance(BaseModel):
     """Travel time and distance between one end of the trip and a station."""
     station: TransitStation
     end: CandidateEnd
-    mode: AccessMode
+    mode: TravelMode
 
-    # False when there is no way to travel between the two points,
-    # which is different from being too far.
-    routeExists: bool
+    routeStatus: RouteStatus
     durationSeconds: int | None = Field(default=None, ge=0)
     distanceMeters: int | None = Field(default=None, ge=0)
 
@@ -38,9 +43,11 @@ class TransferCandidate(BaseModel):
     """A station reachable within the user's limit for that end and mode."""
     station: TransitStation
     end: CandidateEnd
-    accessMode: AccessMode = "DRIVE"
+    accessMode: TravelMode = TravelMode.DRIVE
     requiresParking: bool = False
+
+    # Station coordinates for now (parking lot coordinates aren't verified).
+    parkingLocation: Location | None = None
 
     durationSeconds: int = Field(ge=0)
     distanceMeters: int | None = Field(default=None, ge=0)
-
