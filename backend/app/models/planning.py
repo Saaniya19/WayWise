@@ -7,7 +7,7 @@ from app.models.common import Location
 from app.models.journey import Journey
 
 
-# NO_LIMIT: any time or distance is allowed at that end ("120+" in the app).
+# NO_LIMIT ("120+" in the app): replaced by the direct drive to the destination.
 NO_LIMIT = "NO_LIMIT"
 NoLimit = Literal["NO_LIMIT"]
 

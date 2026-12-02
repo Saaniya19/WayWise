@@ -3,7 +3,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.models.common import Location
-from app.models.planning import NoLimit
 from app.models.routing import TravelMode
 
 
@@ -25,7 +24,7 @@ class TransitStation(BaseModel):
 
 
 class DrivingLimit(BaseModel):
-    value: float | NoLimit
+    value: float
     limitType: Literal["TIME", "DISTANCE"]  # seconds or kilometres
 
 

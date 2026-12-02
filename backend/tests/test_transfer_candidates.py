@@ -5,7 +5,7 @@ from app.models.candidates import TransferCandidateDistance, TransitStation
 from app.models.common import Location
 from app.models.candidates import DrivingLimit
 from app.models.planning import NO_LIMIT, DrivingConstraint, TravelConstraints
-from app.models.routing import TravelMode
+from app.models.routing import Route, RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import GoogleRoutesError
 from app.services.transfer_candidates import (
@@ -13,6 +13,7 @@ from app.services.transfer_candidates import (
     find_origin_candidates,
     load_stations,
     parse_catalogue,
+    resolve_no_limit,
     straight_line_km,
     straight_line_radius_km,
 )
@@ -223,19 +224,56 @@ def test_straight_line_radius(limit_type, limit, expected_km):
     assert radius == pytest.approx(expected_km)
 
 
-@pytest.mark.parametrize("limits", [
-    time_limits(initial=NO_LIMIT, parking=False),
-    distance_limits(initial=NO_LIMIT, parking=False),
-])
-def test_no_limit_keeps_every_routable_station(limits):
-    far = station("GO:FAR", 45.4215, -75.6972)  # Ottawa, ~400 km
-    matrix = FakeMatrix(unreachable={"GO:UN"})
-    result = find_origin_candidates(
-        ORIGIN, limits, stations=STATIONS + [far], route_matrix=matrix)
+def fake_routes(*routes):
+    def call(origin, destination, mode):
+        assert mode == TravelMode.DRIVE
+        return RouteResult(routes=list(routes))
+    return call
 
-    [call] = matrix.calls
-    assert len(call["stations"]) == len(STATIONS) + 1
-    assert set(ids(result)) == {"GO:KI", "GO:GL", "GO:ML", "GO:OS", "GO:FAR"}
+
+def test_resolve_no_limit_uses_fastest_direct_drive_time():
+    constraints = resolve_no_limit(
+        time_limits(initial=NO_LIMIT, final=600), ORIGIN, DESTINATION,
+        routes=fake_routes(Route(duration_seconds=4000),
+                           Route(duration_seconds=3600)))
+
+    assert constraints.driving.maxInitialSeconds == 3600
+    assert constraints.driving.maxFinalSeconds == 600
+
+
+def test_resolve_no_limit_uses_direct_drive_distance():
+    constraints = resolve_no_limit(
+        distance_limits(final=NO_LIMIT), ORIGIN, DESTINATION,
+        routes=fake_routes(Route(duration_seconds=3600,
+                                 distance_meters=110_000)))
+
+    assert constraints.driving.maxFinalKm == 110
+
+
+def test_resolve_no_limit_without_road_route_uses_straight_line():
+    constraints = resolve_no_limit(
+        distance_limits(initial=NO_LIMIT), ORIGIN, DESTINATION,
+        routes=fake_routes())
+
+    assert constraints.driving.maxInitialKm == pytest.approx(
+        straight_line_km(ORIGIN, DESTINATION))
+
+
+def test_resolve_no_limit_skips_google_without_no_limit():
+    constraints = time_limits(initial=600)
+
+    def routes(**_):
+        raise AssertionError("should not call Google")
+
+    assert resolve_no_limit(
+        constraints, ORIGIN, DESTINATION, routes=routes) is constraints
+
+
+def test_unresolved_no_limit_raises():
+    with pytest.raises(ValueError):
+        find_origin_candidates(
+            ORIGIN, time_limits(initial=NO_LIMIT), stations=STATIONS,
+            route_matrix=FakeMatrix())
 
 
 VALID_CATALOGUE = {

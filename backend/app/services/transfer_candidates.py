@@ -2,7 +2,6 @@
 (ACCESS) and destination (EGRESS).'''
 
 import json
-import math
 from collections.abc import Callable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -20,11 +19,12 @@ from app.models.candidates import (
 from app.models.catalogue import TransitCatalogue
 from app.models.common import Location
 from app.models.planning import NO_LIMIT, TravelConstraints
-from app.models.routing import TravelMode
+from app.models.routing import RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import (
     GoogleRoutesError,
     get_route_matrix,
+    get_routes,
 )
 
 
@@ -90,14 +90,14 @@ def _driving_limit(
     if value is None:
         return None
 
+    if value == NO_LIMIT:
+        raise ValueError("Call resolve_no_limit before finding candidates")
+
     return DrivingLimit(value=value, limitType=driving.limitType)
 
 
 def straight_line_radius_km(limit: DrivingLimit) -> float:
     """Farthest straight-line distance a station can be within the limit."""
-    if limit.value == NO_LIMIT:
-        return math.inf
-
     if limit.limitType == "DISTANCE":
         return limit.value
 
@@ -111,9 +111,6 @@ def _within_limit(
     # Distance uses Google's chosen (fastest) route, not the shortest.
     if distance.routeStatus != "OK" or distance.durationSeconds is None:
         return False
-
-    if limit.value == NO_LIMIT:
-        return True
 
     if limit.limitType == "TIME":
         # Same tolerance as the constraint filter.
@@ -191,6 +188,52 @@ def _find_candidates(
     # Sort by quickest first for stable order
     candidates.sort(key=lambda c: (c.durationSeconds, c.station.id))
     return candidates
+
+
+def resolve_no_limit(
+    constraints: TravelConstraints,
+    origin: Location,
+    destination: Location,
+    routes: Callable[..., RouteResult] = get_routes,
+) -> TravelConstraints:
+    """Replace NO_LIMIT with the direct drive from origin to destination."""
+    driving = constraints.driving
+
+    if driving is None:
+        return constraints
+
+    is_time = driving.limitType == "TIME"
+    fields = (
+        ("maxInitialSeconds", "maxFinalSeconds") if is_time
+        else ("maxInitialKm", "maxFinalKm")
+    )
+    no_limit_fields = [f for f in fields if getattr(driving, f) == NO_LIMIT]
+
+    if not no_limit_fields:
+        return constraints
+
+    result = routes(
+        origin=origin, destination=destination, mode=TravelMode.DRIVE
+    )
+    timed = [r for r in result.routes if r.duration_seconds is not None]
+    straight_km = straight_line_km(origin, destination)
+
+    if timed:
+        fastest = min(timed, key=lambda r: r.duration_seconds)
+        km = (
+            fastest.distance_meters / 1000
+            if fastest.distance_meters is not None else straight_km
+        )
+        value = fastest.duration_seconds if is_time else km
+    else:
+        # No road route (e.g. Toronto Islands): straight line at top speed.
+        value = (
+            round(straight_km / MAX_DRIVING_SPEED_KMH * 3600) if is_time
+            else straight_km
+        )
+
+    resolved = driving.model_copy(update={f: value for f in no_limit_fields})
+    return constraints.model_copy(update={"driving": resolved})
 
 
 def find_origin_candidates(
