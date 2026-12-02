@@ -69,7 +69,7 @@ def straight_line_km(a: Location, b: Location) -> float:
 def _driving_limit(
     constraints: TravelConstraints, end: CandidateEnd
 ) -> DrivingLimit | None:
-    """None (or a limit of 0) means no driving at that end."""
+    """None means no driving at that end."""
     driving = constraints.driving
 
     if driving is None:
@@ -86,7 +86,7 @@ def _driving_limit(
             else driving.maxFinalKm
         )
 
-    if not value:
+    if value is None:
         return None
 
     return DrivingLimit(value=value, limitType=driving.limitType)

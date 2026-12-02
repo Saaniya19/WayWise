@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator, ConfigDict
+from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
 
 from app.models.common import Location
 from app.models.journey import Journey
@@ -29,6 +29,14 @@ class AccessConstraint(BaseModel):
     maxFinalSeconds: int | None = Field(
         default=None, ge=0, strict=True
     )
+
+    # A limit of 0 means no limit at that end, same as None.
+    @field_validator(
+        "maxInitialKm", "maxFinalKm", "maxInitialSeconds", "maxFinalSeconds"
+    )
+    @classmethod
+    def zeroToNone(cls, value):
+        return None if value == 0 else value
 
     @model_validator(mode="after")
     def validateLimit(self):

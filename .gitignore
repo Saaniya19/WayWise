@@ -18,3 +18,5 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .build/
+# Raw GTFS source data
+backend/data/sources/

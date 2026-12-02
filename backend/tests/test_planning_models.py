@@ -20,7 +20,6 @@ from app.models.planning import (
         (15, None),
         (None, 5),
         (15, 5),
-        (0, 0),
     ],
 )
 def testValidDrivingConstraint(initial, final):
@@ -31,6 +30,21 @@ def testValidDrivingConstraint(initial, final):
     )
     assert constraint.maxInitialKm == initial
     assert constraint.maxFinalKm == final
+
+
+def testZeroDrivingLimitBecomesNone():
+    constraint = DrivingConstraint(
+        limitType="TIME",
+        maxInitialSeconds=0,
+        maxFinalSeconds=600,
+    )
+    assert constraint.maxInitialSeconds is None
+    assert constraint.maxFinalSeconds == 600
+
+
+def testAllZeroDrivingLimitsInvalid():
+    with pytest.raises(ValidationError):
+        DrivingConstraint(limitType="DISTANCE", maxInitialKm=0, maxFinalKm=0)
 
 
 @pytest.mark.parametrize(
