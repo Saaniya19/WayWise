@@ -1,9 +1,36 @@
 import os
+from pathlib import Path
+
+GOOGLE_ROUTE_MATRIX_URL = os.getenv(
+    "GOOGLE_ROUTE_MATRIX_URL",
+    "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix",
+)
 
 GOOGLE_ROUTES_URL = os.getenv(
     "GOOGLE_ROUTES_URL",
     "https://routes.googleapis.com/directions/v2:computeRoutes",
 )
+
+# Per-request timeouts for each Google endpoint, in seconds.
+GOOGLE_ROUTES_TIMEOUT_SECONDS = float(
+    os.getenv("GOOGLE_ROUTES_TIMEOUT_SECONDS", "15")
+)
+GOOGLE_ROUTE_MATRIX_TIMEOUT_SECONDS = float(
+    os.getenv("GOOGLE_ROUTE_MATRIX_TIMEOUT_SECONDS", "15")
+)
+
+# Max origins x destinations per Route Matrix request (TRAFFIC_AWARE limit).
+ROUTE_MATRIX_MAX_ELEMENTS = int(
+    os.getenv("ROUTE_MATRIX_MAX_ELEMENTS", "625")
+)
+
+TRANSIT_CATALOGUE_PATH = Path(os.getenv(
+    "TRANSIT_CATALOGUE_PATH",
+    str(Path(__file__).resolve().parent / "data" / "transit_locations.json"),
+))
+
+# Generous top speed, only for the straight-line pre-filter.
+MAX_DRIVING_SPEED_KMH = float(os.getenv("MAX_DRIVING_SPEED_KMH", "130"))
 
 DROP_OFF_ACCESS_BUFFER_SECONDS = int(
     os.getenv("DROP_OFF_ACCESS_BUFFER_SECONDS", "60")

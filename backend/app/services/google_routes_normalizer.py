@@ -9,6 +9,12 @@
 from datetime import datetime
 from typing import Any
 
+from app.models.candidates import (
+    CandidateEnd,
+    RouteStatus,
+    TransferCandidateDistance,
+    TransitStation,
+)
 from app.models.routing import (
     Coordinates,
     Leg,
@@ -193,3 +199,75 @@ def normalize_routes(response: dict[str, Any]) -> RouteResult:
             )
 
     return RouteResult(routes=routes, warnings=warnings)
+
+
+class RouteMatrixResponseError(ValueError):
+    """Google's Route Matrix response doesn't match the request."""
+
+
+def _matrix_position(item: dict[str, Any], end: CandidateEnd, count: int) -> int:
+    key = "destinationIndex" if end == "ACCESS" else "originIndex"
+    # Google omits zero-valued fields, so a missing index means 0.
+    position = item.get(key, 0)
+
+    if not isinstance(position, int) or not 0 <= position < count:
+        raise RouteMatrixResponseError(
+            f"Route Matrix returned invalid {key}: {position!r}"
+        )
+
+    return position
+
+
+def _route_status(item: dict[str, Any]) -> RouteStatus:
+    if (item.get("status") or {}).get("code", 0) != 0:
+        return "ERROR"
+
+    if item.get("condition") == "ROUTE_EXISTS":
+        return "OK"
+
+    if item.get("condition") == "ROUTE_NOT_FOUND":
+        return "NO_ROUTE"
+
+    return "ERROR"
+
+
+def normalize_route_matrix(
+    data: list[dict[str, Any]],
+    end: CandidateEnd,
+    mode: TravelMode,
+    stations: list[TransitStation],
+) -> list[TransferCandidateDistance]:
+    """Convert a Route Matrix response into TransferCandidateDistances."""
+    by_position: dict[int, TransferCandidateDistance] = {}
+
+    for item in data:
+        position = _matrix_position(item, end, len(stations))
+
+        if position in by_position:
+            raise RouteMatrixResponseError(
+                f"Route Matrix returned station {position} more than once"
+            )
+
+        status = _route_status(item)
+        ok = status == "OK"
+
+        # Google also omits zero durations and distances.
+        by_position[position] = TransferCandidateDistance(
+            station=stations[position],
+            end=end,
+            mode=mode,
+            routeStatus=status,
+            durationSeconds=(
+                parse_duration(item.get("duration", "0s")) if ok else None
+            ),
+            distanceMeters=item.get("distanceMeters", 0) if ok else None,
+        )
+
+    missing = set(range(len(stations))) - set(by_position)
+
+    if missing:
+        raise RouteMatrixResponseError(
+            f"Route Matrix response is missing stations {sorted(missing)}"
+        )
+
+    return [by_position[i] for i in range(len(stations))]

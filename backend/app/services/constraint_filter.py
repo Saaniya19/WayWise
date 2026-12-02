@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 
 from app.models.journey import Journey, JourneySegment, SegmentKind
-from app.models.planning import AccessConstraint, TravelConstraints
+from app.models.planning import NO_LIMIT, AccessConstraint, TravelConstraints
 
 SEGMENT_TIME_TOLERANCE_SECONDS = 60
 DRIVING_TIME_TOLERANCE_SECONDS = 120
@@ -97,7 +97,7 @@ def checkInitialFinalLimits(
 
 def checkModeLimit(
     segments: list[JourneySegment],
-    maxValue: float | int | None,
+    maxValue: float | int | str | None,
     label: str,
     modeName: str,
     limitType: str,
@@ -106,7 +106,7 @@ def checkModeLimit(
 
     violations = []
 
-    if maxValue is None or not segments:
+    if maxValue is None or maxValue == NO_LIMIT or not segments:
         return violations
 
     if limitType == "TIME":
