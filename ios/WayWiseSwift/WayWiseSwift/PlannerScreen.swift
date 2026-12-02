@@ -4,14 +4,20 @@ import SwiftUI
 struct PlannerPlace {
     let name: String
     let coordinate: CLLocationCoordinate2D
+
+    var planningLocation: PlanningLocation {
+        PlanningLocation(latitude: coordinate.latitude, longitude: coordinate.longitude, name: name)
+    }
 }
 
 struct PlannerScreen: View {
-    let apiKey: String
-
+    @State private var travelPreferences = TravelPreferences()
+    @State private var showsTravelPreferences = false
     @State private var origin: PlannerPlace?
     @State private var destination: PlannerPlace?
-    @State private var route: RouteResult?
+    @State private var selectedJourney: PlannedJourney?
+    @State private var planningResponse: PlanningResponse?
+    @State private var showsJourneys = false
     @State private var activeField: TripField?
     @State private var searchSeed = ""
     @State private var isLoading = false
@@ -20,8 +26,13 @@ struct PlannerScreen: View {
     private let heading = Color(red: 24 / 255, green: 47 / 255, blue: 68 / 255)
     private let blue = Color(red: 25 / 255, green: 101 / 255, blue: 215 / 255)
 
+    private var mapPolylines: [String] {
+        selectedJourney?.segments.compactMap(\.encodedPolyline) ?? []
+    }
+
     var body: some View {
-        GoogleMapView(origin: origin, destination: destination, route: route)
+        GoogleMapView(origin: origin, destination: destination,
+                      encodedPolylines: mapPolylines)
             .ignoresSafeArea()
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -43,6 +54,19 @@ struct PlannerScreen: View {
                             .strokeBorder(Color(red: 0.91, green: 0.93, blue: 0.95))
                     }
 
+                    Button {
+                        showsTravelPreferences = true
+                    } label: {
+                        Label("Travel preferences", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 40)
+                            .background(.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(heading)
+                    .disabled(isLoading)
+
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             chip("Daily Commute") { selectCommute() }
@@ -61,11 +85,8 @@ struct PlannerScreen: View {
                         Text(routeError)
                             .font(.footnote)
                             .foregroundStyle(.red)
-                    } else if let route {
-                        let kilometers = Double(route.distanceMeters) / 1000
-                        let seconds = Double(route.duration.dropLast()) ?? 0
-                        let minutes = Int((seconds / 60).rounded(.up))
-                        Text("\(minutes) min · \(kilometers, specifier: "%.1f") km · Driving")
+                    } else if let selectedJourney {
+                        Text("\(selectedJourney.minutes) min · \(selectedJourney.title)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(heading)
                     }
@@ -101,9 +122,25 @@ struct PlannerScreen: View {
                     case .origin: origin = place
                     case .destination: destination = place
                     }
-                    route = nil
-                    routeError = nil
                     activeField = nil
+                    clearJourneyResults()
+                }
+            }
+            .sheet(isPresented: $showsJourneys) {
+                if let planningResponse, let origin, let destination {
+                    JourneyResultsView(response: planningResponse,
+                                       origin: origin.name, destination: destination.name) { journey in
+                        selectedJourney = journey
+                    }
+                }
+            }
+            .sheet(isPresented: $showsTravelPreferences) {
+                TravelPreferencesView(preferences: travelPreferences) { updated in
+                    guard updated != travelPreferences else { return }
+                    travelPreferences = updated
+                    selectedJourney = nil
+                    planningResponse = nil
+                    routeError = nil
                 }
             }
             .preferredColorScheme(.light)
@@ -154,11 +191,18 @@ struct PlannerScreen: View {
     }
 
     private func selectCommute() {
-        origin = PlannerPlace(name: "University of Waterloo",
-                              coordinate: .init(latitude: 43.4723, longitude: -80.5449))
-        destination = PlannerPlace(name: "Conestoga Mall",
-                                   coordinate: .init(latitude: 43.4977, longitude: -80.5273))
-        route = nil
+        let start = PlannerPlace(name: "University of Waterloo",
+                                 coordinate: .init(latitude: 43.4723, longitude: -80.5449))
+        let end = PlannerPlace(name: "Conestoga Mall",
+                               coordinate: .init(latitude: 43.4977, longitude: -80.5273))
+        origin = start
+        destination = end
+        clearJourneyResults()
+    }
+
+    private func clearJourneyResults() {
+        selectedJourney = nil
+        planningResponse = nil
         routeError = nil
     }
 
@@ -173,15 +217,22 @@ struct PlannerScreen: View {
         }
 
         routeError = nil
+        let constraints = travelPreferences.constraints
         isLoading = true
         Task {
             defer { isLoading = false }
             do {
-                route = try await RoutesService(apiKey: apiKey).getDrivingRoute(
-                    from: origin.coordinate, to: destination.coordinate
+                let response = try await PlanningClient().plan(
+                    from: origin.planningLocation, to: destination.planningLocation,
+                    constraints: constraints
                 )
+                planningResponse = response
+                showsJourneys = true
+            } catch let error as URLError where error.code == .cannotConnectToHost
+                || error.code == .cannotFindHost || error.code == .timedOut {
+                routeError = "Couldn’t reach WayWise. Check that the backend is running and try again."
             } catch {
-                routeError = "Couldn’t find a driving route. Try again."
+                routeError = error.localizedDescription
             }
         }
     }
