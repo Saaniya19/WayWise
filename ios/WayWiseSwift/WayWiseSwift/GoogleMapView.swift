@@ -5,7 +5,7 @@ import SwiftUI
 struct GoogleMapView: UIViewRepresentable {
     let origin: PlannerPlace?
     let destination: PlannerPlace?
-    let route: RouteResult?
+    let encodedPolylines: [String]
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -36,19 +36,25 @@ struct GoogleMapView: UIViewRepresentable {
             marker.map = map
         }
 
-        let encodedPath = route?.encodedPolyline
-        if encodedPath != coordinator.encodedPath {
-            coordinator.encodedPath = encodedPath
-            coordinator.line.map = nil
-            if let encodedPath, let path = GMSPath(fromEncodedPath: encodedPath) {
-                coordinator.line.path = path
-                coordinator.line.strokeWidth = 6
-                coordinator.line.strokeColor = UIColor(red: 25 / 255, green: 101 / 255,
-                                                        blue: 215 / 255, alpha: 1)
-                coordinator.line.map = map
+        if encodedPolylines != coordinator.encodedPolylines {
+            coordinator.encodedPolylines = encodedPolylines
+            coordinator.lines.forEach { $0.map = nil }
+            var bounds = GMSCoordinateBounds()
+
+            coordinator.lines = encodedPolylines.compactMap { encoded in
+                guard let path = GMSPath(fromEncodedPath: encoded), path.count() > 1 else { return nil }
+                bounds = bounds.includingPath(path)
+                let line = GMSPolyline(path: path)
+                line.strokeWidth = 6
+                line.strokeColor = UIColor(red: 25 / 255, green: 101 / 255,
+                                           blue: 215 / 255, alpha: 1)
+                line.map = map
+                return line
+            }
+
+            if !coordinator.lines.isEmpty {
                 let padding = UIEdgeInsets(top: 155, left: 32, bottom: 125, right: 32)
-                map.animate(with: GMSCameraUpdate.fit(GMSCoordinateBounds(path: path),
-                                                      with: padding))
+                map.animate(with: GMSCameraUpdate.fit(bounds, with: padding))
                 return
             }
         }
@@ -61,8 +67,8 @@ struct GoogleMapView: UIViewRepresentable {
     final class Coordinator {
         let origin = GMSMarker()
         let destination = GMSMarker()
-        let line = GMSPolyline()
-        var encodedPath: String?
+        var lines: [GMSPolyline] = []
+        var encodedPolylines: [String] = []
 
         init() {
             origin.icon = GMSMarker.markerImage(with: .systemBlue)

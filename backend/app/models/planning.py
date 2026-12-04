@@ -1,10 +1,18 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator, ConfigDict
+from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
 
 from app.models.common import Location
 from app.models.journey import Journey
+
+
+# NO_LIMIT ("120+" in the app): replaced by the direct drive to the destination.
+NO_LIMIT = "NO_LIMIT"
+NoLimit = Literal["NO_LIMIT"]
+
+Kilometres = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+Seconds = Annotated[int, Field(ge=0, strict=True)]
 
 
 class AccessConstraint(BaseModel):
@@ -13,22 +21,20 @@ class AccessConstraint(BaseModel):
     limitType: Literal["TIME", "DISTANCE"]
 
     # Distance limits in kilometres
-    maxInitialKm: float | None = Field(
-        default=None, ge=0, allow_inf_nan=False
-    )
-
-    maxFinalKm: float | None = Field(
-        default=None, ge=0, allow_inf_nan=False
-    )
+    maxInitialKm: Kilometres | NoLimit | None = None
+    maxFinalKm: Kilometres | NoLimit | None = None
 
     # Time limits in seconds
-    maxInitialSeconds: int | None = Field(
-        default=None, ge=0, strict=True
-    )
+    maxInitialSeconds: Seconds | NoLimit | None = None
+    maxFinalSeconds: Seconds | NoLimit | None = None
 
-    maxFinalSeconds: int | None = Field(
-        default=None, ge=0, strict=True
+    # None means no driving or biking at that end. 0 is treated as None.
+    @field_validator(
+        "maxInitialKm", "maxFinalKm", "maxInitialSeconds", "maxFinalSeconds"
     )
+    @classmethod
+    def zeroToNone(cls, value):
+        return None if value == 0 else value
 
     @model_validator(mode="after")
     def validateLimit(self):
