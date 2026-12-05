@@ -25,6 +25,7 @@ from app.services.journey_alternatives import (
     compose_journey_alternatives,
 )
 from app.services.journey_composer import compose_direct_journey, compose_journey
+from app.services.journey_results import process_journey_results
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
     TransitScenario,
@@ -295,3 +296,18 @@ async def explore_plan(
 
     metrics.record_outcome("partial" if result.is_partial else "complete")
     return result
+
+
+async def plan_ranked_journeys(
+    request: PlanningRequest, *, request_id: str, metrics: RequestMetrics
+) -> PlanningResponse:
+    """Return the public journey response from the concurrent search."""
+    search = await explore_plan(request, metrics=metrics)
+    processed = process_journey_results(search.journeys, request.constraints, metrics=metrics)
+    return PlanningResponse(
+        requestId=request_id,
+        departureTime=search.departure_time,
+        journeys=processed.journeys,
+        isPartial=search.is_partial,
+        errors=search.errors,
+    )

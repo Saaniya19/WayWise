@@ -12,6 +12,7 @@ from app.services.planning_preview import (
     preview_planning,
 )
 from app.services.planning_service import planJourney as planJourneyService
+from app.services.planning_service import plan_ranked_journeys
 
 
 router = APIRouter()
@@ -25,11 +26,16 @@ router = APIRouter()
 async def planJourney(
     request: PlanningRequest,
     http_request: Request,
-    preview: Literal["scenarios", "journeys", "full"] | None = None,
+    preview: Literal["scenarios", "journeys", "full", "final"] | None = None,
     scenario: Annotated[int | None, Query(ge=1)] = None,
 ) -> PlanningResponse | PlanningPreviewResponse | FullPlanningPreviewResponse:
     if scenario is not None and preview != "journeys":
         raise HTTPException(status_code=422, detail="scenario requires preview=journeys")
+
+    if preview == "final":
+        return await plan_ranked_journeys(
+            request, request_id=http_request.state.request_id, metrics=http_request.state.metrics
+        )
 
     if preview == "full":
         return await preview_full_planning(

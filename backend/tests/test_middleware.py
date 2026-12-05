@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.core import middleware
 from app.main import app
+from app.services import planning_service
 
 
 PLAN_PAYLOAD = {
@@ -25,7 +26,13 @@ def events(monkeypatch):
     return logger
 
 
-def test_plan_matches_header_to_existing_body_id(events):
+@pytest.fixture
+def offline_legacy_plan(monkeypatch):
+    # The correlation tests exercise the endpoint and middleware without Google.
+    monkeypatch.setattr(planning_service, "compose_journey", Mock(return_value=None))
+
+
+def test_plan_matches_header_to_existing_body_id(events, offline_legacy_plan):
     client = TestClient(app)
     response = client.post("/plan", json=PLAN_PAYLOAD, headers={"X-Request-ID": "client-id"})
     request_id = response.headers["X-Request-ID"]
@@ -40,7 +47,7 @@ def test_plan_matches_header_to_existing_body_id(events):
     assert events.info.call_args.kwargs["http_status"] == 200
 
 
-def test_plan_under_root_path_is_correlated(events):
+def test_plan_under_root_path_is_correlated(events, offline_legacy_plan):
     response = TestClient(app, root_path="/api").post("/api/plan", json=PLAN_PAYLOAD)
 
     assert response.status_code == 200

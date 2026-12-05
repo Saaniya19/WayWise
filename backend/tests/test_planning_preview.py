@@ -400,3 +400,55 @@ def test_full_preview_runs_all_scenarios_and_reports_outcomes(monkeypatch, fail_
     assert [error["code"] for error in result["errors"]] == (
         ["SCENARIO_ROUTING_FAILED"] if fail_one_transfer else []
     )
+
+
+
+@pytest.mark.parametrize("quota_exhausted", [False, True])
+def test_final_preview_returns_ranked_public_response(monkeypatch, quota_exhausted):
+    monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "test-key")
+
+    def respond(request):
+        body = json.loads(request.content)
+        if body["travelMode"] == "TRANSIT":
+            assert "departureTime" in body
+            return httpx.Response(429 if quota_exhausted else 200, json={"routes": []})
+        assert body["travelMode"] == "WALK"
+        return httpx.Response(200, json={"routes": [
+            {
+                "duration": f"{duration}s",
+                "distanceMeters": 2000,
+                "legs": [{
+                    "startLocation": body["origin"]["location"],
+                    "endLocation": body["destination"]["location"],
+                    "steps": [{"travelMode": "WALK"}],
+                }],
+            }
+            for duration in (180, 800, 120)
+        ]})
+
+    cache_factory = RouteRequestCache.for_planning
+    monkeypatch.setattr(
+        RouteRequestCache, "for_planning",
+        lambda **kwargs: cache_factory(**kwargs, transport=httpx.MockTransport(respond)),
+    )
+    departure = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
+    response = TestClient(app).post("/plan?preview=final", json={
+        **PAYLOAD,
+        "departureTime": departure.isoformat(),
+        "constraints": {
+            "maxWalkingSegmentMinutes": 10,
+            "transit": {"maxTransfers": 2},
+        },
+    })
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert set(result) == {"requestId", "departureTime", "journeys", "isPartial", "errors"}
+    assert result["requestId"] == response.headers["X-Request-ID"]
+    assert datetime.fromisoformat(result["departureTime"]) == departure
+    assert len(result["journeys"]) == 1
+    assert result["journeys"][0]["totalDurationSeconds"] == 120
+    assert result["isPartial"] is quota_exhausted
+    assert [error["code"] for error in result["errors"]] == (
+        ["UPSTREAM_QUOTA_EXCEEDED"] if quota_exhausted else []
+    )

@@ -8,6 +8,7 @@ from app.config import LOG_FORMAT, LOG_LEVEL
 
 
 _LOGGER_NAMESPACE = "waywise.structured"
+_HANDLER_NAME = "waywise.structured.output"
 _LEVEL_COLORS = {
     "DEBUG": "\033[36m",
     "INFO": "\033[32m",
@@ -61,7 +62,7 @@ def configure_logging() -> None:
         raise ValueError("LOG_FORMAT must be console or json")
 
     logger = logging.getLogger(_LOGGER_NAMESPACE)
-    if logger.handlers:
+    if any(handler.name == _HANDLER_NAME for handler in logger.handlers):
         return
 
     structlog.configure(
@@ -82,6 +83,7 @@ def configure_logging() -> None:
         else _console_renderer(colors=stream.isatty() and "NO_COLOR" not in os.environ)
     )
     handler = logging.StreamHandler(stream)
+    handler.set_name(_HANDLER_NAME)
     handler.setFormatter(
         structlog.stdlib.ProcessorFormatter(
             processors=[
