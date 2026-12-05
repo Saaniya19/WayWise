@@ -7,7 +7,7 @@ from app.models.common import Location
 from app.models.journey import TransitDetails
 from app.models.planning import TravelConstraints
 from app.services.journey_composer import build_journey, make_segment
-from app.services.journey_results import filter_and_consolidate_journeys
+from app.services.journey_results import process_journey_results
 
 
 DEPARTURE = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -56,7 +56,7 @@ def via_transit(
 
 
 def process(journeys, **constraints):
-    return filter_and_consolidate_journeys(
+    return process_journey_results(
         journeys, TravelConstraints.model_validate(constraints), metrics=RequestMetrics()
     )
 
@@ -71,7 +71,7 @@ def test_returns_fastest_walk_only_and_keeps_direct_drive_options():
         driving={"limitType": "TIME", "maxInitialSeconds": 600},
     )
 
-    assert result.journeys == [fast_walk, *drives]
+    assert result.journeys == [*drives, fast_walk]
     assert result.constraint_rejected_count == 0
     assert result.redundant_count == 1
 
@@ -106,7 +106,9 @@ def test_keeps_different_parking_locations_and_scheduled_rides():
         transit={"maxTransfers": 0},
     )
 
-    assert result.journeys == [fast, different_parking, later_bus, different_bus, walk_to_bus]
+    assert {journey.id for journey in result.journeys} == {
+        journey.id for journey in (fast, different_parking, later_bus, different_bus, walk_to_bus)
+    }
     assert result.redundant_count == 1
 
 
@@ -142,3 +144,31 @@ def test_empty_search_has_no_rejections_or_journeys():
     result = process([])
     assert result.journeys == []
     assert result.constraint_rejected_count == result.redundant_count == 0
+
+
+
+def test_pipeline_removes_exact_duplicates_and_ranks_without_a_result_cap():
+    slow = direct("DRIVE", 450)
+    duplicated = direct("DRIVE", 300)
+    fastest = direct("DRIVE", 180)
+
+    result = process(
+        [slow, duplicated, fastest, duplicated.model_copy(update={"id": "another-id"})],
+        driving={"limitType": "TIME", "maxInitialSeconds": 600},
+    )
+
+    assert [journey.totalDurationSeconds for journey in result.journeys] == [180, 300, 450]
+    assert result.redundant_count == 1
+
+
+
+def test_equally_fast_walk_variants_keep_the_same_winner_in_any_input_order():
+    one = direct("WALK", 300)
+    two = one.model_copy(update={
+        "id": "another-walk",
+        "segments": [one.segments[0].model_copy(update={"encodedPolyline": "another-geometry"})],
+    })
+
+    forward = process([one, two])
+    assert len(forward.journeys) == 1
+    assert process([two, one]).journeys == forward.journeys

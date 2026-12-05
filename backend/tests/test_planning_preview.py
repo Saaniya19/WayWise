@@ -142,6 +142,9 @@ def test_preview_timeout_returns_correlated_gateway_timeout(monkeypatch):
     ["success", "no_routes", "missed_connection", "no_access", "no_connector", "zero_connector"],
 )
 def test_journey_preview_reports_each_leg_outcome(monkeypatch, scenario_transit):
+    if scenario_transit == "zero_connector":
+        # Preserve the captured Kitchener GO case under its original tolerance.
+        monkeypatch.setattr("app.services.journey_composer.SEGMENT_CONTINUITY_TOLERANCE_METERS", 15)
     monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "test-key")
     station_point = {"latitude": 43.455686, "longitude": -80.49313}
     parking_endpoint = {"latitude": 43.4555622, "longitude": -80.4930501}
@@ -167,7 +170,7 @@ def test_journey_preview_reports_each_leg_outcome(monkeypatch, scenario_transit)
             return httpx.Response(200, json={"routes": []})
         if scenario_transit == "no_connector":
             if mode == "DRIVE" and end == station_point:
-                end = {**end, "latitude": end["latitude"] + 0.0002}
+                end = {**end, "latitude": end["latitude"] + 0.0003}
             elif mode == "WALK" and end == station_point:
                 return httpx.Response(200, json={"routes": []})
         if scenario_transit == "zero_connector":
@@ -386,7 +389,12 @@ def test_full_preview_runs_all_scenarios_and_reports_outcomes(monkeypatch, fail_
         "failed": int(fail_one_transfer), "cancelled": 0, "notStarted": 0,
     }
     assert result["processedJourneyCount"] == result["rawJourneyCount"]
-    assert result["processedJourneyIds"] == [journey["id"] for journey in result["rawJourneys"]]
+    by_id = {journey["id"]: journey for journey in result["rawJourneys"]}
+    assert set(result["processedJourneyIds"]) == set(by_id)
+    ranked = [by_id[journey_id] for journey_id in result["processedJourneyIds"]]
+    assert [journey["journeyType"] for journey in ranked] == [
+        "DRIVE_ONLY", "TRANSIT_ONLY", "WALK_ONLY",
+    ] + ["DRIVE_TRANSIT"] * (1 if fail_one_transfer else 2)
     assert result["constraintRejectedCount"] == result["redundantJourneyCount"] == 0
     assert result["isPartial"] is fail_one_transfer
     assert [error["code"] for error in result["errors"]] == (

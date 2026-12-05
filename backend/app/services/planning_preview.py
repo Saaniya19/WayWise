@@ -11,7 +11,7 @@ from app.models.planning import PlanningError, PlanningRequest
 from app.models.routing import TravelMode
 from app.services.google_routes_client import GoogleRoutesAuthenticationError, GoogleRoutesError
 from app.services.journey_alternatives import ScenarioDiagnostics
-from app.services.journey_results import filter_and_consolidate_journeys
+from app.services.journey_results import process_journey_results
 from app.services.planning_service import explore_baseline, explore_plan, explore_transit_scenario
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
@@ -74,9 +74,9 @@ class FullPlanningPreviewResponse(BaseModel):
 async def preview_full_planning(
     request: PlanningRequest, *, request_id: str, metrics: RequestMetrics
 ) -> FullPlanningPreviewResponse:
-    """Expose raw journeys and the IDs retained by result processing."""
+    """Expose raw journeys and the retained IDs in ranked order."""
     result = await explore_plan(request, metrics=metrics)
-    processed = filter_and_consolidate_journeys(
+    processed = process_journey_results(
         result.journeys, request.constraints, metrics=metrics
     )
     counters = metrics.snapshot()["counters"]

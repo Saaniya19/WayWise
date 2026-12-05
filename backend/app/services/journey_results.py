@@ -7,6 +7,7 @@ from app.models.journey import Journey
 from app.models.planning import TravelConstraints
 from app.models.routing import TravelMode
 from app.services.constraint_filter import checkConstraints
+from app.services.journey_ranking import rank_journeys
 from app.services.scenario_generator import eligible_movement_modes
 
 
@@ -86,13 +87,13 @@ def _equivalent_transit_options(journey: Journey, first_transit: int) -> tuple:
     return ("transit", *legs)
 
 
-def filter_and_consolidate_journeys(
+def process_journey_results(
     journeys: Iterable[Journey],
     constraints: TravelConstraints,
     *,
     metrics: RequestMetrics,
 ) -> JourneyResults:
-    """Validate completed journeys and keep the agreed fastest access variants."""
+    """Filter completed journeys, consolidate access variants, then rank them."""
     initial_modes = eligible_movement_modes(constraints, initial=True)
     final_modes = eligible_movement_modes(constraints, initial=False)
     kept: list[Journey] = []
@@ -134,11 +135,17 @@ def filter_and_consolidate_journeys(
         else:
             redundant_count += 1
             slot, best = previous
-            if preference < best:
+            # Reuse the ranker's stable tie-break when the variants are equally fast.
+            if preference < best or (
+                preference == best
+                and rank_journeys([kept[slot], journey], max_results=1)[0] is journey
+            ):
                 group_slots[group] = (slot, preference)
                 kept[slot] = journey
 
+    ranked = rank_journeys(kept)
+    redundant_count += len(kept) - len(ranked)
     metrics.increment("journeys_rejected_by_constraints", constraint_rejected_count)
     metrics.increment("redundant_journeys_removed", redundant_count)
-    metrics.increment("journeys_after_filtering", len(kept))
-    return JourneyResults(kept, constraint_rejected_count, redundant_count)
+    metrics.increment("journeys_after_filtering", len(ranked))
+    return JourneyResults(ranked, constraint_rejected_count, redundant_count)
