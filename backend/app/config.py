@@ -55,7 +55,7 @@ if DROP_OFF_ACCESS_BUFFER_SECONDS < 0:
     raise ValueError("Drop-off access buffer cannot be negative")
 
 GOOGLE_SNAPPING_TOLERANCE_METERS = int(
-    os.getenv("GOOGLE_SNAPPING_TOLERANCE_METERS", "100")
+    os.getenv("GOOGLE_SNAPPING_TOLERANCE_METERS", "150")
 )
 
 SEGMENT_CONTINUITY_TOLERANCE_METERS = int(

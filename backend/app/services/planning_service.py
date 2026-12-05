@@ -1,11 +1,9 @@
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from datetime import datetime, timezone
 
 from anyio import create_task_group, move_on_after
-from starlette.concurrency import run_in_threadpool
 
 from app.config import PLANNING_TIMEOUT_SECONDS
 from app.core.metrics import RequestMetrics
@@ -24,7 +22,7 @@ from app.services.journey_alternatives import (
     ScenarioDiagnostics,
     compose_journey_alternatives,
 )
-from app.services.journey_composer import compose_direct_journey, compose_journey
+from app.services.journey_composer import compose_direct_journey
 from app.services.journey_results import process_journey_results
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
@@ -34,49 +32,6 @@ from app.services.scenario_generator import (
     generate_transit_scenarios,
 )
 from app.services.transfer_candidates import find_driving_candidates_for_request
-
-
-async def planJourney(
-    request: PlanningRequest,
-    *,
-    request_id: str | None = None,
-) -> PlanningResponse:
-
-    departureTime = (
-        datetime.now(timezone.utc) + timedelta(minutes=5)
-    ).replace(microsecond=0)
-
-    # Temporary transfer locations for frontend integration.
-    # TODO(SCRUM-69): Replace with dynamic candidate selection.
-    parking = Location(
-        name="Kitchener GO Parking",
-        latitude=43.4550,
-        longitude=-80.4790,
-    )
-
-    boarding = Location(
-        name="Kitchener GO Station",
-        latitude=43.4555,
-        longitude=-80.4785,
-    )
-
-    journey = await run_in_threadpool(
-        compose_journey,
-        origin=request.origin,
-        destination=request.destination,
-        parking_location=parking,
-        boarding_location=boarding,
-        departure_time=departureTime,
-    )
-
-    return PlanningResponse(
-        requestId=request_id if request_id is not None else str(uuid4()),
-        departureTime=departureTime,
-        journeys=[journey] if journey is not None else [],
-        isPartial=True,
-        errors=[]
-    )
-
 
 async def explore_baseline(
     *,

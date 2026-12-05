@@ -13,6 +13,7 @@ from app.models.common import Location
 from app.models.planning import PlanningResponse
 from app.services import transfer_candidates
 from app.services.route_request_cache import RouteRequestCache
+from app.services.google_routes_client import GoogleRoutesAuthenticationError
 
 
 ORIGIN = {"latitude": 43.47, "longitude": -80.54}
@@ -110,21 +111,25 @@ def test_preview_reports_pending_bike_screening():
 
 
 def test_plan_without_preview_keeps_journey_response(monkeypatch):
-    async def legacy_plan(request, *, request_id):
+    async def ranked_plan(request, *, request_id, metrics):
         return PlanningResponse(
-            requestId=request_id, departureTime=datetime.now(timezone.utc), isPartial=True,
+            requestId=request_id,
+            departureTime=datetime.now(timezone.utc),
+            isPartial=False,
         )
 
-    service = AsyncMock(side_effect=legacy_plan)
-    monkeypatch.setattr(planning, "planJourneyService", service)
+    service = AsyncMock(side_effect=ranked_plan)
+    monkeypatch.setattr(planning, "plan_ranked_journeys", service)
+
     response = TestClient(app).post("/plan", json=PAYLOAD)
 
     service.assert_awaited_once()
     assert response.status_code == 200
+
     result = response.json()
     assert result["requestId"] == response.headers["X-Request-ID"]
     assert result["journeys"] == []
-    assert result["isPartial"] is True
+    assert result["isPartial"] is False
 
 
 def test_preview_timeout_returns_correlated_gateway_timeout(monkeypatch):
@@ -452,3 +457,22 @@ def test_final_preview_returns_ranked_public_response(monkeypatch, quota_exhaust
     assert [error["code"] for error in result["errors"]] == (
         ["UPSTREAM_QUOTA_EXCEEDED"] if quota_exhausted else []
     )
+
+def test_plan_authentication_failure_returns_503(monkeypatch):
+    monkeypatch.setattr(
+        planning,
+        "plan_ranked_journeys",
+        AsyncMock(
+            side_effect=GoogleRoutesAuthenticationError(
+                "Invalid API credentials"
+            )
+        ),
+    )
+
+    response = TestClient(app).post("/plan", json=PAYLOAD)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Routing service is unavailable"
+    }
+    assert response.headers["X-Request-ID"]

@@ -654,7 +654,14 @@ def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, prob
     ) is None
 
 
-def test_transit_rejects_actual_end_outside_snapping_tolerance(transit_route):
+def test_transit_rejects_actual_end_outside_snapping_tolerance(
+    transit_route, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.journey_composer.GOOGLE_SNAPPING_TOLERANCE_METERS",
+        100,
+    )
+
     transit_route.end_location = DESTINATION.model_copy(
         update={"latitude": DESTINATION.latitude + 0.00085}
     )
@@ -662,8 +669,9 @@ def test_transit_rejects_actual_end_outside_snapping_tolerance(transit_route):
         update={"latitude": DESTINATION.latitude + 0.00092}
     )
 
-    assert compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40)) is None
-
+    assert compose_transit_segments(
+        transit_route, BOARDING, DESTINATION, time_at(40)
+    ) is None
 
 @pytest.mark.parametrize("invalid_field", ["walk_distance", "ride_distance", "stop_count"])
 def test_transit_rejects_negative_step_data(transit_route, invalid_field):

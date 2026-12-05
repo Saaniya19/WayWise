@@ -1,5 +1,6 @@
 import asyncio
-from unittest.mock import Mock
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import httpx
@@ -27,12 +28,22 @@ def events(monkeypatch):
 
 
 @pytest.fixture
-def offline_legacy_plan(monkeypatch):
-    # The correlation tests exercise the endpoint and middleware without Google.
-    monkeypatch.setattr(planning_service, "compose_journey", Mock(return_value=None))
+def offline_plan(monkeypatch):
+    # Exercise the endpoint and middleware without Google.
+    monkeypatch.setattr(
+        planning_service,
+        "explore_plan",
+        AsyncMock(
+            return_value=planning_service.PlanningSearchResult(
+                departure_time=datetime.now(timezone.utc),
+                journeys=[],
+                errors=[],
+            )
+        ),
+    )
 
 
-def test_plan_matches_header_to_existing_body_id(events, offline_legacy_plan):
+def test_plan_matches_header_to_existing_body_id(events, offline_plan):
     client = TestClient(app)
     response = client.post("/plan", json=PLAN_PAYLOAD, headers={"X-Request-ID": "client-id"})
     request_id = response.headers["X-Request-ID"]
@@ -47,7 +58,7 @@ def test_plan_matches_header_to_existing_body_id(events, offline_legacy_plan):
     assert events.info.call_args.kwargs["http_status"] == 200
 
 
-def test_plan_under_root_path_is_correlated(events, offline_legacy_plan):
+def test_plan_under_root_path_is_correlated(events, offline_plan):
     response = TestClient(app, root_path="/api").post("/api/plan", json=PLAN_PAYLOAD)
 
     assert response.status_code == 200
