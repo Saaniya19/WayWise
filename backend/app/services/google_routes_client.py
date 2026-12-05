@@ -2,7 +2,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime, timezone
 
 import httpx
@@ -161,18 +162,29 @@ def _post_to_google(
         raise GoogleRoutesError(f"{api_name} request failed: {exc}") from exc
 
 
+RequestSlot = Callable[[], AbstractAsyncContextManager[None]]
+
+
 async def _post_to_google_async(
     client: httpx.AsyncClient,
     url: str,
     body: dict,
     field_mask: str,
     api_name: str,
+    *,
+    request_slot: RequestSlot,
+    driving_departure: datetime | None = None,
 ):
     headers = _google_headers(field_mask)
     try:
-        response = await client.post(
-            url, headers=headers, json=body, timeout=GOOGLE_REQUEST_TIMEOUT_SECONDS
-        )
+        async with request_slot():
+            # A driving departure can expire while waiting for an HTTP slot.
+            if driving_departure is not None and driving_departure <= datetime.now(timezone.utc):
+                body.pop("departureTime")
+
+            response = await client.post(
+                url, headers=headers, json=body, timeout=GOOGLE_REQUEST_TIMEOUT_SECONDS
+            )
         return _read_google_response(response, api_name)
     except httpx.TimeoutException as exc:
         raise GoogleRoutesError(f"{api_name} request timed out") from exc
@@ -208,20 +220,19 @@ async def get_routes_async(
     destination: Coordinates,
     mode: TravelMode,
     departure_time: datetime | None = None,
+    *,
+    request_slot: RequestSlot = nullcontext,
 ) -> RouteResult:
     """Fetch and normalize routes using the caller's HTTP client."""
     body = _build_request_body(origin, destination, mode, departure_time)
-    # Google rejects elapsed driving departures. Omitting the timestamp
-    # requests current traffic without changing the caller's itinerary time.
-    if (
-        mode == TravelMode.DRIVE
-        and departure_time is not None
-        and departure_time <= datetime.now(timezone.utc)
-    ):
-        body.pop("departureTime")
-
     data = await _post_to_google_async(
-        client, GOOGLE_ROUTES_URL, body, get_field_mask(mode), "Google Routes API"
+        client,
+        GOOGLE_ROUTES_URL,
+        body,
+        get_field_mask(mode),
+        "Google Routes API",
+        request_slot=request_slot,
+        driving_departure=departure_time if mode == TravelMode.DRIVE else None,
     )
     return normalize_routes(data)
 
@@ -311,6 +322,8 @@ async def get_route_matrix_async(
     stations: list[TransitStation],
     end: CandidateEnd,
     mode: TravelMode,
+    *,
+    request_slot: RequestSlot = nullcontext,
 ) -> list[TransferCandidateDistance]:
     """Get current route estimates in batches using the caller's HTTP client."""
     distances = []
@@ -321,6 +334,7 @@ async def get_route_matrix_async(
             body,
             ROUTE_MATRIX_FIELD_MASK,
             "Google Route Matrix API",
+            request_slot=request_slot,
         )
         distances.extend(_normalize_matrix_batch(data, end, mode, batch))
     return distances
