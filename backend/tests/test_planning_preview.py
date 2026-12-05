@@ -385,6 +385,9 @@ def test_full_preview_runs_all_scenarios_and_reports_outcomes(monkeypatch, fail_
         "generated": 2, "completed": 1 if fail_one_transfer else 2,
         "failed": int(fail_one_transfer), "cancelled": 0, "notStarted": 0,
     }
+    assert result["processedJourneyCount"] == result["rawJourneyCount"]
+    assert result["processedJourneyIds"] == [journey["id"] for journey in result["rawJourneys"]]
+    assert result["constraintRejectedCount"] == result["redundantJourneyCount"] == 0
     assert result["isPartial"] is fail_one_transfer
     assert [error["code"] for error in result["errors"]] == (
         ["SCENARIO_ROUTING_FAILED"] if fail_one_transfer else []

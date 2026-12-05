@@ -11,6 +11,7 @@ from app.models.planning import PlanningError, PlanningRequest
 from app.models.routing import TravelMode
 from app.services.google_routes_client import GoogleRoutesAuthenticationError, GoogleRoutesError
 from app.services.journey_alternatives import ScenarioDiagnostics
+from app.services.journey_results import filter_and_consolidate_journeys
 from app.services.planning_service import explore_baseline, explore_plan, explore_transit_scenario
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
@@ -60,6 +61,10 @@ class FullPlanningPreviewResponse(BaseModel):
     departureTime: datetime
     rawJourneyCount: int
     rawJourneys: list[Journey]
+    processedJourneyIds: list[str]
+    processedJourneyCount: int
+    constraintRejectedCount: int
+    redundantJourneyCount: int
     isPartial: bool
     errors: list[PlanningError]
     googleRequests: int
@@ -69,8 +74,11 @@ class FullPlanningPreviewResponse(BaseModel):
 async def preview_full_planning(
     request: PlanningRequest, *, request_id: str, metrics: RequestMetrics
 ) -> FullPlanningPreviewResponse:
-    """Expose raw concurrent search results before final journey processing."""
+    """Expose raw journeys and the IDs retained by result processing."""
     result = await explore_plan(request, metrics=metrics)
+    processed = filter_and_consolidate_journeys(
+        result.journeys, request.constraints, metrics=metrics
+    )
     counters = metrics.snapshot()["counters"]
     generated = counters.get("scenarios_generated", 0)
     completed = counters.get("transfer_searches_completed", 0)
@@ -81,6 +89,10 @@ async def preview_full_planning(
         departureTime=result.departure_time,
         rawJourneyCount=len(result.journeys),
         rawJourneys=result.journeys,
+        processedJourneyIds=[journey.id for journey in processed.journeys],
+        processedJourneyCount=len(processed.journeys),
+        constraintRejectedCount=processed.constraint_rejected_count,
+        redundantJourneyCount=processed.redundant_count,
         isPartial=result.is_partial,
         errors=result.errors,
         googleRequests=counters.get("google_requests", 0),
