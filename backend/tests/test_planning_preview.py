@@ -312,3 +312,80 @@ def test_journey_preview_returns_without_a_transfer_scenario(monkeypatch):
         "scenarioDiagnostics": None,
     }
     assert response.json()["googleRequests"] == 1
+
+
+
+@pytest.mark.parametrize("fail_one_transfer", [False, True])
+def test_full_preview_runs_all_scenarios_and_reports_outcomes(monkeypatch, fail_one_transfer):
+    monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "test-key")
+    stations = [
+        TransitStation(id="a", name="Station A", location=Location(latitude=43.47, longitude=-80.53)),
+        TransitStation(id="b", name="Station B", location=Location(latitude=43.47, longitude=-80.52)),
+    ]
+    monkeypatch.setattr(transfer_candidates, "load_stations", lambda: tuple(stations))
+    transfer_origins = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("computeRouteMatrix"):
+            assert len(body["origins"]) == 1 and len(body["destinations"]) == 2
+            return httpx.Response(200, json=[
+                {
+                    "destinationIndex": index, "condition": "ROUTE_EXISTS",
+                    "duration": "120s", "distanceMeters": 1000,
+                }
+                for index in range(2)
+            ])
+
+        mode = body["travelMode"]
+        start = body["origin"]["location"]["latLng"]
+        end = body["destination"]["location"]["latLng"]
+        step = {"travelMode": mode}
+        if mode == "TRANSIT":
+            if start != ORIGIN:
+                transfer_origins.append(start["longitude"])
+                if fail_one_transfer and start["longitude"] == stations[1].location.longitude:
+                    return httpx.Response(503)
+            departure = datetime.fromisoformat(body["departureTime"].replace("Z", "+00:00"))
+            step["transitDetails"] = {"stopDetails": {
+                "departureStop": {"location": {"latLng": start}},
+                "arrivalStop": {"location": {"latLng": end}},
+                "departureTime": departure.isoformat(),
+                "arrivalTime": (departure + timedelta(seconds=600)).isoformat(),
+            }}
+        return httpx.Response(200, json={"routes": [{
+            "duration": "600s", "distanceMeters": 1000,
+            "legs": [{
+                "startLocation": {"latLng": start},
+                "endLocation": {"latLng": end},
+                "steps": [step],
+            }],
+        }]})
+
+    cache_factory = RouteRequestCache.for_planning
+    monkeypatch.setattr(
+        RouteRequestCache, "for_planning",
+        lambda **kwargs: cache_factory(**kwargs, transport=httpx.MockTransport(respond)),
+    )
+    response = TestClient(app).post("/plan?preview=full", json={
+        **PAYLOAD,
+        "constraints": {
+            "driving": {"limitType": "TIME", "maxInitialSeconds": 600},
+            "transit": {"maxTransfers": 0},
+        },
+    })
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["requestId"] == response.headers["X-Request-ID"]
+    assert sorted(transfer_origins) == sorted(station.location.longitude for station in stations)
+    assert result["googleRequests"] == 8
+    assert result["rawJourneyCount"] == len(result["rawJourneys"]) == (4 if fail_one_transfer else 5)
+    assert result["scenarioCounts"] == {
+        "generated": 2, "completed": 1 if fail_one_transfer else 2,
+        "failed": int(fail_one_transfer), "cancelled": 0, "notStarted": 0,
+    }
+    assert result["isPartial"] is fail_one_transfer
+    assert [error["code"] for error in result["errors"]] == (
+        ["SCENARIO_ROUTING_FAILED"] if fail_one_transfer else []
+    )

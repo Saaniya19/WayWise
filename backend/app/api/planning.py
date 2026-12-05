@@ -5,8 +5,10 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.models.planning import PlanningRequest, PlanningResponse
 from app.services.planning_preview import (
+    FullPlanningPreviewResponse,
     InvalidPreviewScenario,
     PlanningPreviewResponse,
+    preview_full_planning,
     preview_planning,
 )
 from app.services.planning_service import planJourney as planJourneyService
@@ -17,17 +19,22 @@ router = APIRouter()
 
 @router.post(
     "/plan",
-    response_model=PlanningResponse | PlanningPreviewResponse,
+    response_model=PlanningResponse | PlanningPreviewResponse | FullPlanningPreviewResponse,
     status_code=status.HTTP_200_OK
 )
 async def planJourney(
     request: PlanningRequest,
     http_request: Request,
-    preview: Literal["scenarios", "journeys"] | None = None,
+    preview: Literal["scenarios", "journeys", "full"] | None = None,
     scenario: Annotated[int | None, Query(ge=1)] = None,
-) -> PlanningResponse | PlanningPreviewResponse:
+) -> PlanningResponse | PlanningPreviewResponse | FullPlanningPreviewResponse:
     if scenario is not None and preview != "journeys":
         raise HTTPException(status_code=422, detail="scenario requires preview=journeys")
+
+    if preview == "full":
+        return await preview_full_planning(
+            request, request_id=http_request.state.request_id, metrics=http_request.state.metrics
+        )
 
     if preview is not None:
         try:

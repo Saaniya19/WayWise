@@ -680,3 +680,21 @@ def test_baseline_can_reuse_the_request_scoped_async_cache(monkeypatch):
     asyncio.run(run())
     assert metrics.snapshot()["counters"]["google_requests"] == 1
     assert metrics.snapshot()["counters"]["route_cache_hits"] == 1
+
+
+
+def test_transit_cap_counts_feasible_alternatives():
+    expired = make_transit_route(DEPARTURE_TIME - timedelta(minutes=1), 1800, origin=ORIGIN)
+    usable = [
+        make_transit_route(DEPARTURE_TIME, duration, origin=ORIGIN)
+        for duration in (1800, 1900, 2000, 2100)
+    ]
+    fetch_routes = AsyncMock(return_value=RouteResult(routes=[expired] * 3 + usable))
+
+    journeys = asyncio.run(explore_baseline(
+        origin=ORIGIN, destination=DESTINATION, departure_time=DEPARTURE_TIME,
+        mode=TravelMode.TRANSIT, fetch_routes=fetch_routes,
+    ))
+
+    assert [journey.totalDurationSeconds for journey in journeys] == [1800, 1900, 2000]
+    fetch_routes.assert_awaited_once()

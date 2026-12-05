@@ -71,7 +71,7 @@ async def _fetch_leg(
     departure_time: datetime | None,
     *,
     leg: ScenarioLeg,
-    limit: int,
+    limit: int | None,
     diagnostics: ScenarioDiagnostics | None,
 ) -> tuple[list[Route], LegDiagnostics | None]:
     trace = None
@@ -207,9 +207,6 @@ async def enumerate_access_alternatives(
             access_trace.record(False, access_rejections)
                 
 
-# retrieves transit routes (limited to the max budget we
-# have set), and calls compose_transit_segments on each,
-# skipping infeasible routes
 async def enumerate_transit_alternatives(
     *,
     origin: Location,
@@ -219,12 +216,16 @@ async def enumerate_transit_alternatives(
     diagnostics: ScenarioDiagnostics | None = None,
 ) -> AsyncIterator[list[JourneySegment]]:
 
+    """Yield up to the transit cap, counting only composed alternatives."""
     routes, trace = await _fetch_leg(
         fetch_routes, origin, destination, TravelMode.TRANSIT, departure_time,
-        leg="transit", limit=MAX_TRANSIT_ROUTE_ALTERNATIVES, diagnostics=diagnostics,
+        leg="transit", limit=None, diagnostics=diagnostics,
     )
 
+    accepted = 0
     for route in routes:
+        if accepted >= MAX_TRANSIT_ROUTE_ALTERNATIVES:
+            break
         rejections = [] if trace is not None else None
         try:
             segments = compose_transit_segments(
@@ -247,6 +248,7 @@ async def enumerate_transit_alternatives(
         if trace is not None:
             trace.record(bool(segments), rejections)
         if segments:
+            accepted += 1
             yield segments
             
 

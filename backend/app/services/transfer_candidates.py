@@ -20,7 +20,7 @@ from app.models.candidates import (
 )
 from app.models.catalogue import TransitCatalogue
 from app.models.common import Location
-from app.models.planning import NO_LIMIT, DrivingConstraint, TravelConstraints
+from app.models.planning import NO_LIMIT, DrivingConstraint, NoLimit, PlanningRequest, TravelConstraints
 from app.models.routing import RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import (
@@ -70,26 +70,23 @@ def straight_line_km(a: Location, b: Location) -> float:
     )
 
 
+def _driving_limit_value(
+    driving: DrivingConstraint, end: CandidateEnd
+) -> float | NoLimit | None:
+    if driving.limitType == "TIME":
+        return driving.maxInitialSeconds if end == "ACCESS" else driving.maxFinalSeconds
+    return driving.maxInitialKm if end == "ACCESS" else driving.maxFinalKm
+
+
 def _driving_limit(
     constraints: TravelConstraints, end: CandidateEnd
 ) -> DrivingLimit | None:
     """None means no driving at that end."""
     driving = constraints.driving
-
     if driving is None:
         return None
 
-    if driving.limitType == "TIME":
-        value = (
-            driving.maxInitialSeconds if end == "ACCESS"
-            else driving.maxFinalSeconds
-        )
-    else:
-        value = (
-            driving.maxInitialKm if end == "ACCESS"
-            else driving.maxFinalKm
-        )
-
+    value = _driving_limit_value(driving, end)
     if value is None:
         return None
 
@@ -309,6 +306,28 @@ async def resolve_no_limit_async(
     )
     resolved = _resolve_from_direct_drive(driving, fields, origin, destination, result)
     return constraints.model_copy(update={"driving": resolved})
+
+
+async def find_driving_candidates_for_request(
+    request: PlanningRequest,
+    *,
+    end: CandidateEnd,
+    departure_time: datetime,
+    route_cache: RouteRequestCache,
+) -> CandidateSearchResult:
+    """Resolve the direct-drive bound only when this end depends on it."""
+    constraints = request.constraints
+    driving = constraints.driving
+    if driving is not None and _driving_limit_value(driving, end) == NO_LIMIT:
+        constraints = await resolve_no_limit_async(
+            constraints, request.origin, request.destination,
+            departure_time=departure_time, route_cache=route_cache,
+        )
+
+    point = request.origin if end == "ACCESS" else request.destination
+    return await find_driving_candidates_async(
+        point, constraints, end=end, route_cache=route_cache
+    )
 
 
 def find_origin_candidates(

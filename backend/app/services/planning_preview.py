@@ -7,11 +7,11 @@ from app.config import PLANNING_TIMEOUT_SECONDS
 from app.core.metrics import RequestMetrics
 from app.models.candidates import TransferCandidate
 from app.models.journey import Journey
-from app.models.planning import PlanningRequest
+from app.models.planning import PlanningError, PlanningRequest
 from app.models.routing import TravelMode
 from app.services.google_routes_client import GoogleRoutesAuthenticationError, GoogleRoutesError
-from app.services.journey_alternatives import ScenarioDiagnostics, compose_journey_alternatives
-from app.services.planning_service import explore_baseline
+from app.services.journey_alternatives import ScenarioDiagnostics
+from app.services.planning_service import explore_baseline, explore_plan, explore_transit_scenario
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
     TransitScenario,
@@ -19,10 +19,7 @@ from app.services.scenario_generator import (
     eligible_movement_modes,
     generate_transit_scenarios,
 )
-from app.services.transfer_candidates import (
-    find_driving_candidates_async,
-    resolve_no_limit_async,
-)
+from app.services.transfer_candidates import find_driving_candidates_for_request
 
 
 class InvalidPreviewScenario(ValueError):
@@ -48,6 +45,53 @@ class PlanningPreviewResponse(BaseModel):
     googleRequests: int
     warnings: list[str]
     journeyPreview: JourneyPreview | None = None
+
+
+class ScenarioCounts(BaseModel):
+    generated: int
+    completed: int
+    failed: int
+    cancelled: int
+    notStarted: int
+
+
+class FullPlanningPreviewResponse(BaseModel):
+    requestId: str
+    departureTime: datetime
+    rawJourneyCount: int
+    rawJourneys: list[Journey]
+    isPartial: bool
+    errors: list[PlanningError]
+    googleRequests: int
+    scenarioCounts: ScenarioCounts
+
+
+async def preview_full_planning(
+    request: PlanningRequest, *, request_id: str, metrics: RequestMetrics
+) -> FullPlanningPreviewResponse:
+    """Expose raw concurrent search results before final journey processing."""
+    result = await explore_plan(request, metrics=metrics)
+    counters = metrics.snapshot()["counters"]
+    generated = counters.get("scenarios_generated", 0)
+    completed = counters.get("transfer_searches_completed", 0)
+    failed = counters.get("transfer_searches_failed", 0)
+    cancelled = counters.get("transfer_searches_cancelled", 0)
+    return FullPlanningPreviewResponse(
+        requestId=request_id,
+        departureTime=result.departure_time,
+        rawJourneyCount=len(result.journeys),
+        rawJourneys=result.journeys,
+        isPartial=result.is_partial,
+        errors=result.errors,
+        googleRequests=counters.get("google_requests", 0),
+        scenarioCounts=ScenarioCounts(
+            generated=generated,
+            completed=completed,
+            failed=failed,
+            cancelled=cancelled,
+            notStarted=generated - completed - failed - cancelled,
+        ),
+    )
 
 
 async def _explore_preview_journeys(
@@ -77,20 +121,11 @@ async def _explore_preview_journeys(
     diagnostics = None
     if scenario_number is not None:
         diagnostics = ScenarioDiagnostics()
-        scenario = scenarios[scenario_number - 1]
-        initial = scenario.initial_candidate
-        final = scenario.final_candidate
-        searches.append((None, compose_journey_alternatives(
-            origin=request.origin,
-            destination=request.destination,
+        searches.append((None, explore_transit_scenario(
+            request,
+            scenarios[scenario_number - 1],
             departure_time=departure_time,
             fetch_routes=cache.get_routes_async,
-            boarding_location=initial.station.location if initial else None,
-            access_mode=initial.accessMode if initial else None,
-            requires_parking=initial.requiresParking if initial else False,
-            parking_location=initial.parkingLocation if initial else None,
-            alighting_location=final.station.location if final else None,
-            egress_mode=final.accessMode if final else None,
             diagnostics=diagnostics,
         )))
 
@@ -156,19 +191,12 @@ async def preview_planning(
     if screen_drive or include_journeys:
         async with RouteRequestCache.for_planning(deadline=deadline, metrics=metrics) as cache:
             if screen_drive:
-                screening_constraints = await resolve_no_limit_async(
-                    constraints,
-                    request.origin,
-                    request.destination,
-                    departure_time=departure_time,
-                    route_cache=cache,
-                )
                 initial, final = await asyncio.gather(
-                    find_driving_candidates_async(
-                        request.origin, screening_constraints, end="ACCESS", route_cache=cache,
+                    find_driving_candidates_for_request(
+                        request, end="ACCESS", departure_time=departure_time, route_cache=cache,
                     ),
-                    find_driving_candidates_async(
-                        request.destination, screening_constraints, end="EGRESS", route_cache=cache,
+                    find_driving_candidates_for_request(
+                        request, end="EGRESS", departure_time=departure_time, route_cache=cache,
                     ),
                 )
                 initial_candidates = initial.candidates
