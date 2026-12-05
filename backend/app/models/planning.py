@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
@@ -95,6 +95,22 @@ class PlanningRequest(BaseModel):
     origin: Location
     destination: Location
     constraints: TravelConstraints
+    departureTime: datetime | None = None
+
+    @field_validator("departureTime")
+    @classmethod
+    def validateDepartureTime(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+
+        if value.utcoffset() is None:
+            raise ValueError("departureTime must include timezone information")
+
+        departure = value.astimezone(timezone.utc)
+        if departure < datetime.now(timezone.utc):
+            raise ValueError("departureTime must not be in the past")
+
+        return departure
 
 
 class PlanningError(BaseModel):

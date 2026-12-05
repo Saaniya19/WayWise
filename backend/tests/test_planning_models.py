@@ -173,6 +173,52 @@ def testValidPlanningRequest():
     assert "maxWalkingSegmentMinutes" in result["constraints"]
 
 
+@pytest.fixture
+def departure_request_payload(monkeypatch):
+    from app.models import planning
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2030, 1, 1, 11, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(planning, "datetime", FixedDatetime)
+    return {
+        "origin": {"latitude": 43.4723, "longitude": -80.5449},
+        "destination": {"latitude": 43.6452, "longitude": -79.3806},
+        "constraints": {},
+    }
+
+
+@pytest.mark.parametrize("departure", [{}, {"departureTime": None}])
+def testOptionalDepartureTime(departure_request_payload, departure):
+    request = PlanningRequest.model_validate(departure_request_payload | departure)
+    assert request.departureTime is None
+
+
+def testFutureDepartureTimeNormalizesToUtc(departure_request_payload):
+    request = PlanningRequest.model_validate(
+        departure_request_payload | {"departureTime": "2030-01-01T07:00:00.125-05:00"}
+    )
+    assert request.departureTime == datetime(2030, 1, 1, 12, 0, 0, 125000, timezone.utc)
+    assert request.departureTime.tzinfo is timezone.utc
+
+
+@pytest.mark.parametrize(
+    "departure, message",
+    [
+        ("invalid", "valid datetime"),
+        ("2030-01-01T12:00:00", "must include timezone information"),
+        ("2030-01-01T05:59:59-05:00", "must not be in the past"),
+    ],
+)
+def testInvalidDepartureTime(departure_request_payload, departure, message):
+    with pytest.raises(ValidationError, match=message):
+        PlanningRequest.model_validate(
+            departure_request_payload | {"departureTime": departure}
+        )
+
+
 def testMissingDestination():
     with pytest.raises(ValidationError):
         PlanningRequest(
