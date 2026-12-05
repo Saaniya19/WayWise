@@ -75,7 +75,9 @@ def time_at(minutes):
         (1, 0, False),
         (-1, 0, False),
         (0, 0.00008, True),   # About 9 m.
-        (0, 0.00010, False),  # About 11 m.
+        (0, 0.00010, True),   # About 11 m.
+        (0, 0.00022, True),   # About 24.5 m.
+        (0, 0.00023, False),  # About 25.6 m.
     ],
 )
 def test_validate_continuity(time_offset_seconds, latitude_offset, expected):
@@ -161,7 +163,7 @@ def test_build_journey_omits_malformed_merged_geometry(malformed_index):
 def test_build_journey_rejects_disconnected_walks():
     first = make_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
     disconnected_start = BOARDING.model_copy(
-        update={"latitude": BOARDING.latitude + 0.0002}
+        update={"latitude": BOARDING.latitude + 0.0003}
     )
     second = make_segment(
         "WALK", disconnected_start, DESTINATION, first.endTime, 90
@@ -277,7 +279,7 @@ def test_compose_direct_journey_rejects_invalid_caller_inputs(
     [(TravelMode.WALK, "WALK"), (TravelMode.BICYCLE, "BIKE")],
 )
 @pytest.mark.parametrize(
-    ("end_offset", "expected"), [(0.00005, True), (0.0002, False)]
+    ("end_offset", "expected"), [(0.00005, True), (0.0003, False)]
 )
 def test_compose_access_segments_uses_actual_route_end(
     direct_route, mode, kind, end_offset, expected
@@ -360,7 +362,7 @@ def test_drive_access_uses_configured_parking_duration(direct_route, monkeypatch
 
 @pytest.mark.parametrize(
     ("start_offset", "end_offset", "expected"),
-    [(0, 0.00005, True), (0.0002, 0, False), (0, 0.0002, False)],
+    [(0, 0.00005, True), (0.0003, 0, False), (0, 0.0003, False)],
 )
 def test_drive_access_parking_connector(
     driving_route, walking_route, start_offset, end_offset, expected
@@ -397,9 +399,9 @@ def test_drive_access_parking_connector(
     ("target_offset", "actual_offset", "expected"),
     [
         (0.00005, 0.00005, True),
-        (0.0002, 0.00005, False),
-        (0.00005, 0.0002, False),
-        (None, 0.0002, False),
+        (0.0003, 0.00005, False),
+        (0.00005, 0.0003, False),
+        (None, 0.0003, False),
     ],
 )
 def test_drive_access_without_connector(
@@ -454,6 +456,54 @@ def test_drive_access_same_coordinates(direct_route, include_connector):
     )
     expected_seconds = 270 if include_connector else 210
     assert segments[-1].endTime == DEPARTURE_TIME + timedelta(seconds=expected_seconds)
+
+
+@pytest.mark.parametrize(
+    ("case", "distance", "expected"),
+    [
+        ("same_point", None, True),
+        ("same_point", 0, True),
+        ("different_endpoints", None, False),
+        ("unrelated_snap", None, False),
+        ("parking_far_from_station", None, False),
+        ("same_point", 40, True),
+    ],
+)
+def test_zero_length_connector_requires_confirmed_snap_near_parking(
+    driving_route, case, distance, expected
+):
+    station = Location(latitude=43.455686, longitude=-80.49313)
+    parking = Location(latitude=43.4555622, longitude=-80.4930501)
+    snapped = Location(latitude=43.4555554, longitude=-80.4930702)
+    start = end = snapped
+    if case == "different_endpoints":
+        end = station
+    elif case == "unrelated_snap":
+        start = end = station.model_copy(update={"latitude": station.latitude + 0.0002})
+    elif case == "parking_far_from_station":
+        parking = Location(latitude=43.454, longitude=-80.49313)
+        start = end = parking
+
+    driving_route.end_location = parking
+    walking_route = Route(
+        start_location=start, end_location=end,
+        duration_seconds=0, distance_meters=distance,
+    )
+    segments = compose_access_segments(
+        origin=ORIGIN, transit_start=station, start_time=DEPARTURE_TIME,
+        mode=TravelMode.DRIVE, route=driving_route,
+        parking_location=parking, connector_route=walking_route,
+    )
+
+    if expected:
+        assert segments is not None
+        expected_kinds = ["DRIVE", "PARK"] if distance in (None, 0) else ["DRIVE", "PARK", "WALK"]
+        assert [segment.kind for segment in segments] == expected_kinds
+        assert segments[1].endLocation == parking
+        if distance:
+            assert segments[-1].distanceMeters == distance
+    else:
+        assert segments is None
 
 
 def test_compose_access_segments_rejects_route_to_wrong_station(direct_route):
@@ -604,7 +654,14 @@ def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, prob
     ) is None
 
 
-def test_transit_rejects_actual_end_outside_snapping_tolerance(transit_route):
+def test_transit_rejects_actual_end_outside_snapping_tolerance(
+    transit_route, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.journey_composer.GOOGLE_SNAPPING_TOLERANCE_METERS",
+        100,
+    )
+
     transit_route.end_location = DESTINATION.model_copy(
         update={"latitude": DESTINATION.latitude + 0.00085}
     )
@@ -612,8 +669,9 @@ def test_transit_rejects_actual_end_outside_snapping_tolerance(transit_route):
         update={"latitude": DESTINATION.latitude + 0.00092}
     )
 
-    assert compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40)) is None
-
+    assert compose_transit_segments(
+        transit_route, BOARDING, DESTINATION, time_at(40)
+    ) is None
 
 @pytest.mark.parametrize("invalid_field", ["walk_distance", "ride_distance", "stop_count"])
 def test_transit_rejects_negative_step_data(transit_route, invalid_field):
@@ -649,7 +707,7 @@ def test_transit_rejects_naive_ready_time(transit_route):
 
 def test_post_transit_segments_reject_start_gap_within_snapping_tolerance(direct_route):
     direct_route.start_location = ORIGIN.model_copy(
-        update={"latitude": ORIGIN.latitude + 0.0002}
+        update={"latitude": ORIGIN.latitude + 0.0003}
     )
     assert compose_post_transit_segments(
         origin=ORIGIN,

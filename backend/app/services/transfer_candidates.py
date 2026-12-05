@@ -3,6 +3,8 @@
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from app.models.candidates import (
 )
 from app.models.catalogue import TransitCatalogue
 from app.models.common import Location
-from app.models.planning import NO_LIMIT, TravelConstraints
+from app.models.planning import NO_LIMIT, DrivingConstraint, NoLimit, PlanningRequest, TravelConstraints
 from app.models.routing import RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import (
@@ -26,6 +28,7 @@ from app.services.google_routes_client import (
     get_route_matrix,
     get_routes,
 )
+from app.services.route_request_cache import RouteRequestCache
 
 
 # "unknown" is kept on purpose.
@@ -67,26 +70,23 @@ def straight_line_km(a: Location, b: Location) -> float:
     )
 
 
+def _driving_limit_value(
+    driving: DrivingConstraint, end: CandidateEnd
+) -> float | NoLimit | None:
+    if driving.limitType == "TIME":
+        return driving.maxInitialSeconds if end == "ACCESS" else driving.maxFinalSeconds
+    return driving.maxInitialKm if end == "ACCESS" else driving.maxFinalKm
+
+
 def _driving_limit(
     constraints: TravelConstraints, end: CandidateEnd
 ) -> DrivingLimit | None:
     """None means no driving at that end."""
     driving = constraints.driving
-
     if driving is None:
         return None
 
-    if driving.limitType == "TIME":
-        value = (
-            driving.maxInitialSeconds if end == "ACCESS"
-            else driving.maxFinalSeconds
-        )
-    else:
-        value = (
-            driving.maxInitialKm if end == "ACCESS"
-            else driving.maxFinalKm
-        )
-
+    value = _driving_limit_value(driving, end)
     if value is None:
         return None
 
@@ -125,27 +125,17 @@ def _within_limit(
     return distance.distanceMeters / 1000 <= limit.value
 
 
-def _find_candidates(
+def _shortlist_stations(
     point: Location,
-    end: CandidateEnd,
-    constraints: TravelConstraints,
+    limit: DrivingLimit,
+    requires_parking: bool,
     stations: Sequence[TransitStation] | None,
-    route_matrix: RouteMatrixFn,
-) -> list[TransferCandidate]:
-    limit = _driving_limit(constraints, end)
-
-    if limit is None:
-        return []
-
-    # Parking only applies at the ACCESS end.
-    requires_parking = constraints.driving.requiresParking and end == "ACCESS"
-
+) -> list[TransitStation]:
     if stations is None:
         stations = load_stations()
 
-    # 1. Pre-filter (parking, straight-line distance)
     radius_km = straight_line_radius_km(limit)
-    shortlist = [
+    return [
         station for station in stations
         if not (
             requires_parking
@@ -154,17 +144,13 @@ def _find_candidates(
         and straight_line_km(point, station.location) <= radius_km
     ]
 
-    if not shortlist:
-        return []
 
-    # 2. Real drive times and distances, then the limit.
-    distances = route_matrix(
-        point=point,
-        stations=shortlist,
-        end=end,
-        mode=TravelMode.DRIVE,
-    )
-
+def _build_candidates(
+    distances: list[TransferCandidateDistance],
+    end: CandidateEnd,
+    limit: DrivingLimit,
+    requires_parking: bool,
+) -> list[TransferCandidate]:
     if distances and all(d.routeStatus == "ERROR" for d in distances):
         raise GoogleRoutesError(
             "Google Route Matrix could not evaluate any station"
@@ -190,31 +176,79 @@ def _find_candidates(
     return candidates
 
 
-def resolve_no_limit(
+def _find_candidates(
+    point: Location,
+    end: CandidateEnd,
     constraints: TravelConstraints,
-    origin: Location,
-    destination: Location,
-    routes: Callable[..., RouteResult] = get_routes,
-) -> TravelConstraints:
-    """Replace NO_LIMIT with the direct drive from origin to destination."""
+    stations: Sequence[TransitStation] | None,
+    route_matrix: RouteMatrixFn,
+) -> list[TransferCandidate]:
     driving = constraints.driving
+    limit = _driving_limit(constraints, end)
+    if driving is None or limit is None:
+        return []
 
-    if driving is None:
-        return constraints
+    requires_parking = driving.requiresParking and end == "ACCESS"
+    shortlist = _shortlist_stations(point, limit, requires_parking, stations)
+    if not shortlist:
+        return []
 
-    is_time = driving.limitType == "TIME"
+    distances = route_matrix(
+        point=point, stations=shortlist, end=end, mode=TravelMode.DRIVE
+    )
+    return _build_candidates(distances, end, limit, requires_parking)
+
+
+@dataclass
+class CandidateSearchResult:
+    candidates: list[TransferCandidate]
+    failed_station_count: int = 0
+
+
+async def find_driving_candidates_async(
+    point: Location,
+    constraints: TravelConstraints,
+    *,
+    end: CandidateEnd,
+    route_cache: RouteRequestCache,
+    stations: Sequence[TransitStation] | None = None,
+) -> CandidateSearchResult:
+    """Screen one end through shared Matrix routing and report failed stations."""
+    driving = constraints.driving
+    limit = _driving_limit(constraints, end)
+    if driving is None or limit is None:
+        return CandidateSearchResult([])
+
+    requires_parking = driving.requiresParking and end == "ACCESS"
+    shortlist = _shortlist_stations(point, limit, requires_parking, stations)
+    if not shortlist:
+        return CandidateSearchResult([])
+
+    distances = await route_cache.get_route_matrix_async(
+        point=point, stations=shortlist, end=end, mode=TravelMode.DRIVE
+    )
+    return CandidateSearchResult(
+        candidates=_build_candidates(distances, end, limit, requires_parking),
+        failed_station_count=sum(distance.routeStatus == "ERROR" for distance in distances),
+    )
+
+
+def _no_limit_fields(driving: DrivingConstraint) -> list[str]:
     fields = (
-        ("maxInitialSeconds", "maxFinalSeconds") if is_time
+        ("maxInitialSeconds", "maxFinalSeconds") if driving.limitType == "TIME"
         else ("maxInitialKm", "maxFinalKm")
     )
-    no_limit_fields = [f for f in fields if getattr(driving, f) == NO_LIMIT]
+    return [field for field in fields if getattr(driving, field) == NO_LIMIT]
 
-    if not no_limit_fields:
-        return constraints
 
-    result = routes(
-        origin=origin, destination=destination, mode=TravelMode.DRIVE
-    )
+def _resolve_from_direct_drive(
+    driving: DrivingConstraint,
+    fields: list[str],
+    origin: Location,
+    destination: Location,
+    result: RouteResult,
+) -> DrivingConstraint:
+    is_time = driving.limitType == "TIME"
     timed = [r for r in result.routes if r.duration_seconds is not None]
     straight_km = straight_line_km(origin, destination)
 
@@ -232,8 +266,68 @@ def resolve_no_limit(
             else straight_km
         )
 
-    resolved = driving.model_copy(update={f: value for f in no_limit_fields})
+    return driving.model_copy(update={field: value for field in fields})
+
+
+def resolve_no_limit(
+    constraints: TravelConstraints,
+    origin: Location,
+    destination: Location,
+    routes: Callable[..., RouteResult] = get_routes,
+) -> TravelConstraints:
+    """Replace NO_LIMIT with the direct drive from origin to destination."""
+    driving = constraints.driving
+    if driving is None or not (fields := _no_limit_fields(driving)):
+        return constraints
+
+    result = routes(origin=origin, destination=destination, mode=TravelMode.DRIVE)
+    resolved = _resolve_from_direct_drive(driving, fields, origin, destination, result)
     return constraints.model_copy(update={"driving": resolved})
+
+
+async def resolve_no_limit_async(
+    constraints: TravelConstraints,
+    origin: Location,
+    destination: Location,
+    *,
+    departure_time: datetime,
+    route_cache: RouteRequestCache,
+) -> TravelConstraints:
+    """Use the cached direct drive to resolve bounds for candidate screening."""
+    driving = constraints.driving
+    if driving is None or not (fields := _no_limit_fields(driving)):
+        return constraints
+
+    result = await route_cache.get_routes_async(
+        origin=origin,
+        destination=destination,
+        mode=TravelMode.DRIVE,
+        departure_time=departure_time,
+    )
+    resolved = _resolve_from_direct_drive(driving, fields, origin, destination, result)
+    return constraints.model_copy(update={"driving": resolved})
+
+
+async def find_driving_candidates_for_request(
+    request: PlanningRequest,
+    *,
+    end: CandidateEnd,
+    departure_time: datetime,
+    route_cache: RouteRequestCache,
+) -> CandidateSearchResult:
+    """Resolve the direct-drive bound only when this end depends on it."""
+    constraints = request.constraints
+    driving = constraints.driving
+    if driving is not None and _driving_limit_value(driving, end) == NO_LIMIT:
+        constraints = await resolve_no_limit_async(
+            constraints, request.origin, request.destination,
+            departure_time=departure_time, route_cache=route_cache,
+        )
+
+    point = request.origin if end == "ACCESS" else request.destination
+    return await find_driving_candidates_async(
+        point, constraints, end=end, route_cache=route_cache
+    )
 
 
 def find_origin_candidates(
