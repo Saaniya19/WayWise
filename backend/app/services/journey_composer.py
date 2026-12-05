@@ -27,6 +27,12 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _reject(reason: str, rejections: list[str] | None) -> None:
+    logger.debug(reason)
+    if rejections is not None:
+        rejections.append(reason)
+
 def merge_polylines(
     first: str | None,
     second: str | None,
@@ -97,17 +103,19 @@ def make_segment(
     
 
 def _route_endpoints(
-    route: Route, origin: Location, destination: Location
+    route: Route, origin: Location, destination: Location,
+    *,
+    rejections: list[str] | None = None,
 ) -> tuple[Location, Location] | None:
     start, end = route.start_location, route.end_location
     if start is None or end is None:
-        logger.debug("Rejecting route: missing endpoints")
+        _reject("Rejecting route: missing endpoints", rejections)
         return None
     if not (
         locations_match(origin, start, GOOGLE_SNAPPING_TOLERANCE_METERS)
         and locations_match(destination, end, GOOGLE_SNAPPING_TOLERANCE_METERS)
     ):
-        logger.debug("Rejecting route: endpoint exceeds snapping tolerance")
+        _reject("Rejecting route: endpoint exceeds snapping tolerance", rejections)
         return None
     return start, end
 
@@ -120,6 +128,8 @@ def make_route_segment(
     origin: Location,
     destination: Location,
     start_time: datetime,
+    *,
+    rejections: list[str] | None = None,
 ) -> JourneySegment | None:
 
     if (
@@ -127,9 +137,10 @@ def make_route_segment(
         or route.duration_seconds < 0
         or route.distance_meters is None
     ):
+        _reject("Rejecting movement route: missing or invalid duration or distance", rejections)
         return None
 
-    endpoints = _route_endpoints(route, origin, destination)
+    endpoints = _route_endpoints(route, origin, destination, rejections=rejections)
     if endpoints is None:
         return None
     start, end = endpoints
@@ -148,6 +159,8 @@ def compose_walking_step(
     step: Segment,
     current_location: Location,
     current_time: datetime,
+    *,
+    rejections: list[str] | None = None,
 ) -> JourneySegment | None:
 
     if (
@@ -158,9 +171,7 @@ def compose_walking_step(
         or step.start_location is None
         or step.end_location is None
     ):
-        logger.debug(
-            "Rejecting walking step: missing or invalid step data"
-        )
+        _reject("Rejecting walking step: missing or invalid step data", rejections)
         return None
 
     if not locations_match(
@@ -168,9 +179,7 @@ def compose_walking_step(
         step.start_location,
         SEGMENT_CONTINUITY_TOLERANCE_METERS,
     ):
-        logger.debug(
-            "Rejecting walking step: geographical discontinuity"
-        )
+        _reject("Rejecting walking step: geographical discontinuity", rejections)
         return None
 
     return make_segment(
@@ -188,6 +197,8 @@ def compose_transit_step(
     step: Segment,
     current_location: Location,
     current_time: datetime,
+    *,
+    rejections: list[str] | None = None,
 ) -> list[JourneySegment] | None:
 
     segments = []
@@ -202,25 +213,21 @@ def compose_transit_step(
         or details.departure_stop.location is None
         or details.arrival_stop.location is None
     ):
-        logger.debug(
-            "Rejecting transit step: missing required transit details"
-        )
+        _reject("Rejecting transit step: missing required transit details", rejections)
         return None
 
     if (
         details.departure_time.utcoffset() is None
         or details.arrival_time.utcoffset() is None
     ):
-        logger.debug(
-            "Rejecting transit step: timestamps are not timezone-aware"
-        )
+        _reject("Rejecting transit step: timestamps are not timezone-aware", rejections)
         return None
 
     if (
         (step.distance_meters is not None and step.distance_meters < 0)
         or (details.stop_count is not None and details.stop_count < 0)
     ):
-        logger.debug("Rejecting transit step: invalid distance or stop count")
+        _reject("Rejecting transit step: invalid distance or stop count", rejections)
         return None
 
     departure = details.departure_time.astimezone(
@@ -232,9 +239,7 @@ def compose_transit_step(
     ).replace(microsecond=0)
 
     if arrival <= departure:
-        logger.debug(
-            "Rejecting transit step: invalid ride timing"
-        )
+        _reject("Rejecting transit step: invalid ride timing", rejections)
         return None
 
     boarding_stop = details.departure_stop.location
@@ -245,9 +250,7 @@ def compose_transit_step(
         boarding_stop,
         SEGMENT_CONTINUITY_TOLERANCE_METERS,
     ):
-        logger.debug(
-            "Rejecting transit step: discontinuity at boarding stop"
-        )
+        _reject("Rejecting transit step: discontinuity at boarding stop", rejections)
         return None
 
     connection = checkConnection(
@@ -257,11 +260,10 @@ def compose_transit_step(
     )
 
     if not connection.isFeasible:
-        logger.debug(
-            "Rejecting transit step: infeasible connection "
-            "(traveller arrival=%s, service departure=%s)",
-            current_time,
-            departure,
+        _reject(
+            f"Rejecting transit step: infeasible connection "
+            f"(traveller arrival={current_time}, service departure={departure})",
+            rejections,
         )
         return None
 
@@ -320,11 +322,13 @@ def compose_transit_segments(
     boarding_location: Location,
     destination: Location,
     start_time: datetime,
+    *,
+    rejections: list[str] | None = None,
 ) -> list[JourneySegment] | None:
 
     if start_time.utcoffset() is None:
         raise ValueError("start_time must be timezone-aware")
-    endpoints = _route_endpoints(route, boarding_location, destination)
+    endpoints = _route_endpoints(route, boarding_location, destination, rejections=rejections)
     if endpoints is None:
         return None
     _, route_end = endpoints
@@ -342,6 +346,7 @@ def compose_transit_segments(
                     step,
                     current_location,
                     current_time,
+                    rejections=rejections,
                 )
 
                 if segment is None:
@@ -354,6 +359,7 @@ def compose_transit_segments(
                     step,
                     current_location,
                     current_time,
+                    rejections=rejections,
                 )
 
                 if transit_segments is None:
@@ -363,19 +369,14 @@ def compose_transit_segments(
                 transit_count += 1
 
             else:
-                logger.debug(
-                    "Rejecting transit route: unsupported step mode %s",
-                    step.mode,
-                )
+                _reject(f"Rejecting transit route: unsupported step mode {step.mode}", rejections)
                 return None
 
             current_time = segments[-1].endTime
             current_location = segments[-1].endLocation
 
     if transit_count == 0:
-        logger.debug(
-            "Rejecting transit route: no transit segments found"
-        )
+        _reject("Rejecting transit route: no transit segments found", rejections)
         return None
 
     if not locations_match(
@@ -383,15 +384,13 @@ def compose_transit_segments(
         route_end,
         SEGMENT_CONTINUITY_TOLERANCE_METERS,
     ):
-        logger.debug(
-            "Rejecting transit route: final endpoint discontinuity"
-        )
+        _reject("Rejecting transit route: final endpoint discontinuity", rejections)
         return None
 
     if not locations_match(
         current_location, destination, GOOGLE_SNAPPING_TOLERANCE_METERS
     ):
-        logger.debug("Rejecting transit route: actual end exceeds snapping tolerance")
+        _reject("Rejecting transit route: actual end exceeds snapping tolerance", rejections)
         return None
 
     return segments
@@ -470,6 +469,8 @@ def validate_continuity(segments: list[JourneySegment]) -> bool:
 def build_journey(
     segments: list[JourneySegment],
     departure_time: datetime,
+    *,
+    rejections: list[str] | None = None,
 ) -> Journey | None:
     """Assemble a nonempty sequence, or return None if it is disconnected."""
     if not segments:
@@ -481,12 +482,12 @@ def build_journey(
             JourneySegment.model_validate(segment.model_dump())
 
     if not validate_continuity(segments):
-        logger.debug("Rejecting journey: discontinuity before walking merge")
+        _reject("Rejecting journey: discontinuity before walking merge", rejections)
         return None
 
     merged_segments = merge_walking_segments(segments)
     if not validate_continuity(merged_segments):
-        logger.debug("Rejecting journey: discontinuity after walking merge")
+        _reject("Rejecting journey: discontinuity after walking merge", rejections)
         return None
 
     arrival_time = merged_segments[-1].endTime
@@ -518,21 +519,22 @@ def _compose_movement_segment(
     mode: TravelMode,
     route: Route,
     time_parameter: str = "start_time",
+    rejections: list[str] | None = None,
 ) -> JourneySegment | None:
     if start_time.utcoffset() is None:
         raise ValueError(f"{time_parameter} must be timezone-aware")
 
     start_time = start_time.astimezone(timezone.utc).replace(microsecond=0)
     if any(step.mode != mode for leg in route.legs for step in leg.segments):
-        logger.debug("Rejecting movement route: step mode differs from requested mode")
+        _reject("Rejecting movement route: step mode differs from requested mode", rejections)
         return None
 
     try:
         return make_route_segment(
-            route, _MOVEMENT_KINDS[mode], origin, destination, start_time
+            route, _MOVEMENT_KINDS[mode], origin, destination, start_time, rejections=rejections
         )
     except ValidationError:
-        logger.debug("Rejecting movement route: invalid segment fields")
+        _reject("Rejecting movement route: invalid segment fields", rejections)
         return None
 
 
@@ -552,6 +554,22 @@ def _make_drive_access_activity(
     )
 
 
+def _zero_length_walk_at_parking(
+    route: Route, parking_endpoint: Location, transit_start: Location
+) -> bool:
+    start, end = route.start_location, route.end_location
+    return (
+        route.duration_seconds == 0
+        and route.distance_meters in (None, 0)
+        and start is not None
+        and end is not None
+        and locations_match(start, end, 0)
+        and locations_match(parking_endpoint, start, SEGMENT_CONTINUITY_TOLERANCE_METERS)
+        and locations_match(parking_endpoint, transit_start, GOOGLE_SNAPPING_TOLERANCE_METERS)
+        and all(step.mode == TravelMode.WALK for leg in route.legs for step in leg.segments)
+    )
+
+
 def compose_access_segments(
     *,
     origin: Location,
@@ -562,6 +580,7 @@ def compose_access_segments(
     requires_parking: bool = True,
     parking_location: Location | None = None,
     connector_route: Route | None = None,
+    rejections: list[str] | None = None,
 ) -> list[JourneySegment] | None:
     """Build access to transit from one supplied route."""
     if mode not in _MOVEMENT_KINDS:
@@ -574,7 +593,7 @@ def compose_access_segments(
     access_target = parking_location if parking_location is not None else transit_start
     segment = _compose_movement_segment(
         origin=origin, destination=access_target, start_time=start_time,
-        mode=mode, route=route,
+        mode=mode, route=route, rejections=rejections,
     )
     if segment is None:
         return None
@@ -582,7 +601,7 @@ def compose_access_segments(
         if not locations_match(
             segment.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
         ):
-            logger.debug("Rejecting access route: discontinuity at transit start")
+            _reject("Rejecting access route: discontinuity at transit start", rejections)
             return None
         return [segment]
 
@@ -594,8 +613,14 @@ def compose_access_segments(
         if not target_within_tolerance or not locations_match(
             activity.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
         ):
-            logger.debug("Rejecting drive access: walking connector required")
+            _reject("Rejecting drive access: walking connector required", rejections)
             return None
+        return [segment, activity]
+
+    # Google may snap both ends of a short connector to the same point and
+    # omit the zero distance. Let transit routing handle any station walk
+    # from the actual parking endpoint.
+    if _zero_length_walk_at_parking(connector_route, activity.endLocation, transit_start):
         return [segment, activity]
 
     connector = _compose_movement_segment(
@@ -604,14 +629,15 @@ def compose_access_segments(
         start_time=activity.endTime,
         mode=TravelMode.WALK,
         route=connector_route,
+        rejections=rejections,
     )
     if connector is None or not validate_continuity([activity, connector]):
-        logger.debug("Rejecting drive access: invalid or disconnected walking connector")
+        _reject("Rejecting drive access: invalid or disconnected walking connector", rejections)
         return None
     if not locations_match(
         connector.endLocation, transit_start, SEGMENT_CONTINUITY_TOLERANCE_METERS
     ):
-        logger.debug("Rejecting walking connector: discontinuity at transit start")
+        _reject("Rejecting walking connector: discontinuity at transit start", rejections)
         return None
     return [segment, activity, connector]
 
@@ -623,6 +649,7 @@ def compose_post_transit_segments(
     start_time: datetime,
     mode: TravelMode,
     route: Route,
+    rejections: list[str] | None = None,
 ) -> list[JourneySegment] | None:
     """Build one movement segment from the end of the transit portion."""
     if mode not in _MOVEMENT_KINDS:
@@ -634,13 +661,14 @@ def compose_post_transit_segments(
         start_time=start_time,
         mode=mode,
         route=route,
+        rejections=rejections,
     )
     if segment is None:
         return None
     if not locations_match(
         origin, segment.startLocation, SEGMENT_CONTINUITY_TOLERANCE_METERS
     ):
-        logger.debug("Rejecting post-transit route: discontinuity at start")
+        _reject("Rejecting post-transit route: discontinuity at start", rejections)
         return None
     return [segment]
 
@@ -652,21 +680,22 @@ def compose_direct_journey(
     departure_time: datetime,
     mode: TravelMode,
     route: Route,
+    rejections: list[str] | None = None,
 ) -> Journey | None:
     """Build one non-transit journey from a supplied route."""
     if mode not in _MOVEMENT_KINDS:
         raise ValueError(f"Unsupported direct journey mode: {mode}")
     segment = _compose_movement_segment(
         origin=origin, destination=destination, start_time=departure_time,
-        mode=mode, route=route, time_parameter="departure_time",
+        mode=mode, route=route, time_parameter="departure_time", rejections=rejections,
     )
     if segment is None:
         return None
 
     try:
-        return build_journey([segment], segment.startTime)
+        return build_journey([segment], segment.startTime, rejections=rejections)
     except ValidationError:
-        logger.debug("Rejecting direct route: invalid segment or journey fields")
+        _reject("Rejecting direct route: invalid segment or journey fields", rejections)
         return None
 
 
@@ -691,6 +720,7 @@ def compose_multimodal_journey(
     transit_segments: list[JourneySegment],
     access_segments: list[JourneySegment] | None = None,
     post_transit_segments: list[JourneySegment] | None = None,
+    rejections: list[str] | None = None,
 ) -> Journey | None:
     """Assemble one journey from selected access, transit, and final segments."""
     if departure_time.utcoffset() is None:
@@ -711,7 +741,7 @@ def compose_multimodal_journey(
             for index, kind in enumerate(transit_kinds)
         )
     ):
-        logger.debug("Rejecting journey: invalid portion order or missing transit ride")
+        _reject("Rejecting journey: invalid portion order or missing transit ride", rejections)
         return None
 
     segments = [*access, *transit_segments, *final]
@@ -719,15 +749,15 @@ def compose_multimodal_journey(
         locations_match(origin, segments[0].startLocation, GOOGLE_SNAPPING_TOLERANCE_METERS)
         and locations_match(destination, segments[-1].endLocation, GOOGLE_SNAPPING_TOLERANCE_METERS)
     ):
-        logger.debug("Rejecting journey: actual endpoint exceeds snapping tolerance")
+        _reject("Rejecting journey: actual endpoint exceeds snapping tolerance", rejections)
         return None
     if len({segment.id for segment in segments}) != len(segments):
-        logger.debug("Rejecting journey: duplicate segment IDs before walking merge")
+        _reject("Rejecting journey: duplicate segment IDs before walking merge", rejections)
         return None
     try:
-        return build_journey(segments, departure_time)
+        return build_journey(segments, departure_time, rejections=rejections)
     except ValidationError:
-        logger.debug("Rejecting journey: invalid segment or journey fields")
+        _reject("Rejecting journey: invalid segment or journey fields", rejections)
         return None
 
 

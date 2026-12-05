@@ -75,7 +75,8 @@ def time_at(minutes):
         (1, 0, False),
         (-1, 0, False),
         (0, 0.00008, True),   # About 9 m.
-        (0, 0.00010, False),  # About 11 m.
+        (0, 0.00010, True),   # About 11 m.
+        (0, 0.00015, False),  # About 17 m.
     ],
 )
 def test_validate_continuity(time_offset_seconds, latitude_offset, expected):
@@ -454,6 +455,51 @@ def test_drive_access_same_coordinates(direct_route, include_connector):
     )
     expected_seconds = 270 if include_connector else 210
     assert segments[-1].endTime == DEPARTURE_TIME + timedelta(seconds=expected_seconds)
+
+
+@pytest.mark.parametrize(
+    ("case", "distance", "expected"),
+    [
+        ("same_point", None, True),
+        ("same_point", 0, True),
+        ("different_endpoints", None, False),
+        ("unrelated_snap", None, False),
+        ("parking_far_from_station", None, False),
+        ("same_point", 40, False),
+    ],
+)
+def test_zero_length_connector_requires_confirmed_snap_near_parking(
+    driving_route, case, distance, expected
+):
+    station = Location(latitude=43.455686, longitude=-80.49313)
+    parking = Location(latitude=43.4555622, longitude=-80.4930501)
+    snapped = Location(latitude=43.4555554, longitude=-80.4930702)
+    start = end = snapped
+    if case == "different_endpoints":
+        end = station
+    elif case == "unrelated_snap":
+        start = end = station
+    elif case == "parking_far_from_station":
+        parking = Location(latitude=43.454, longitude=-80.49313)
+        start = end = parking
+
+    driving_route.end_location = parking
+    walking_route = Route(
+        start_location=start, end_location=end,
+        duration_seconds=0, distance_meters=distance,
+    )
+    segments = compose_access_segments(
+        origin=ORIGIN, transit_start=station, start_time=DEPARTURE_TIME,
+        mode=TravelMode.DRIVE, route=driving_route,
+        parking_location=parking, connector_route=walking_route,
+    )
+
+    if expected:
+        assert segments is not None
+        assert [segment.kind for segment in segments] == ["DRIVE", "PARK"]
+        assert segments[-1].endLocation == parking
+    else:
+        assert segments is None
 
 
 def test_compose_access_segments_rejects_route_to_wrong_station(direct_route):

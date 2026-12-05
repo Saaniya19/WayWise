@@ -1,11 +1,13 @@
+import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from app.models.common import Location
+from app.models.routing import TravelMode
 from app.services.journey_alternatives import (
     compose_journey_alternatives,
 )
-import logging
+from app.services.route_request_cache import RouteRequestCache
 
 logging.getLogger("app.services.journey_composer").setLevel(logging.DEBUG)
 logging.basicConfig(level=logging.INFO)
@@ -36,40 +38,29 @@ destination = Location(
 
 departure_time = datetime.now(timezone.utc) + timedelta(minutes=5)
 
-journeys = compose_journey_alternatives(
-    origin=origin,
-    destination=destination,
-    parking_location=parking_location,
-    boarding_location=boarding_location,
-    departure_time=departure_time,
-    requires_parking=True,
-)
+async def main():
+    # Keep the original standalone exploration budget during the async migration.
+    cache = RouteRequestCache()
 
-print(f"Generated {len(journeys)} feasible journeys")
+    async def fetch_routes(origin, destination, mode, departure_time):
+        return await asyncio.to_thread(cache.get_routes, origin, destination, mode, departure_time)
 
-for index, journey in enumerate(journeys, start=1):
-    print(f"\nJourney {index}")
-    print(journey.model_dump_json(indent=2))
+    journeys = await compose_journey_alternatives(
+        origin=origin,
+        destination=destination,
+        parking_location=parking,
+        boarding_location=boarding,
+        departure_time=departure_time,
+        access_mode=TravelMode.DRIVE,
+        requires_parking=True,
+        fetch_routes=fetch_routes,
+    )
 
-if journey is None:
-    print("No feasible journey found.")
-else:
-    print(journey.model_dump_json(indent=2))
+    print(f"Generated {len(journeys)} feasible journeys")
+    for index, journey in enumerate(journeys, start=1):
+        print(f"\nJourney {index}")
+        print(journey.model_dump_json(indent=2))
 
-    local_tz = ZoneInfo("America/Toronto")
 
-    print("\n===== JOURNEY SUMMARY =====")
-
-    for segment in journey.segments:
-        start = segment.startTime.astimezone(local_tz)
-        end = segment.endTime.astimezone(local_tz)
-
-        print(
-            f"{segment.kind}: "
-            f"{start.strftime('%H:%M:%S')} - "
-            f"{end.strftime('%H:%M:%S')} "
-            f"({segment.durationSeconds / 60:.1f} min)"
-        )
-
-    print(f"\nTotal duration: {journey.totalDurationSeconds / 60:.1f} min")
-    print(f"Transfers: {journey.transferCount}")
+if __name__ == "__main__":
+    asyncio.run(main())

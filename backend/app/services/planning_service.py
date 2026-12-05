@@ -4,8 +4,11 @@ from uuid import uuid4
 from starlette.concurrency import run_in_threadpool
 
 from app.models.common import Location
+from app.models.journey import Journey
 from app.models.planning import PlanningRequest, PlanningResponse
-from app.services.journey_composer import compose_journey
+from app.models.routing import TravelMode
+from app.services.journey_alternatives import RouteLookup, compose_journey_alternatives
+from app.services.journey_composer import compose_direct_journey, compose_journey
 
 
 async def planJourney(
@@ -48,3 +51,39 @@ async def planJourney(
         isPartial=True,
         errors=[]
     )
+
+
+async def explore_baseline(
+    *,
+    origin: Location,
+    destination: Location,
+    departure_time: datetime,
+    mode: TravelMode,
+    fetch_routes: RouteLookup,
+) -> list[Journey]:
+    """Explore the supplied eligible mode from origin to destination."""
+    if departure_time.utcoffset() is None:
+        raise ValueError("departure_time must be timezone-aware")
+    departure_time = departure_time.astimezone(timezone.utc).replace(microsecond=0)
+
+    if mode == TravelMode.TRANSIT:
+        return await compose_journey_alternatives(
+            origin=origin, destination=destination, departure_time=departure_time,
+            fetch_routes=fetch_routes,
+        )
+
+    result = await fetch_routes(
+        origin, destination, mode, departure_time if mode == TravelMode.DRIVE else None
+    )
+    if result is None:
+        return []
+
+    journeys = []
+    for route in result.routes:
+        journey = compose_direct_journey(
+            origin=origin, destination=destination, departure_time=departure_time,
+            mode=mode, route=route,
+        )
+        if journey is not None:
+            journeys.append(journey)
+    return journeys
