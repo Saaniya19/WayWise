@@ -68,16 +68,29 @@ struct TravelConstraints: Encodable {
     var driving: DrivingLimit?
     var transit: TransitLimit?
 
+    enum TimeLimit: Encodable {
+        case seconds(Int)
+        case unlimited
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .seconds(let seconds): try container.encode(seconds)
+            case .unlimited: try container.encode("NO_LIMIT")
+            }
+        }
+    }
+
     struct AccessLimit: Encodable {
         let limitType = "TIME"
-        let maxInitialSeconds: Int?
-        let maxFinalSeconds: Int?
+        let maxInitialSeconds: TimeLimit?
+        let maxFinalSeconds: TimeLimit?
     }
 
     struct DrivingLimit: Encodable {
         let limitType = "TIME"
-        let maxInitialSeconds: Int?
-        let maxFinalSeconds: Int?
+        let maxInitialSeconds: TimeLimit?
+        let maxFinalSeconds: TimeLimit?
         let requiresParking: Bool
     }
 

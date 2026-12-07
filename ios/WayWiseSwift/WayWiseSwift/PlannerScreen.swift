@@ -10,9 +10,53 @@ struct PlannerPlace {
     }
 }
 
+private struct TripPreset: Identifiable {
+    var id = UUID()
+    let name: String
+    let origin: Place
+    let destination: Place
+    let preferences: TravelPreferences
+
+    struct Place {
+        let name: String
+        let latitude: Double
+        let longitude: Double
+
+        init(_ place: PlannerPlace) {
+            name = place.name
+            latitude = place.coordinate.latitude
+            longitude = place.coordinate.longitude
+        }
+
+        var place: PlannerPlace {
+            PlannerPlace(name: name, coordinate: .init(latitude: latitude, longitude: longitude))
+        }
+    }
+}
+
 struct PlannerScreen: View {
     @State private var travelPreferences = TravelPreferences()
-    @State private var showsTravelPreferences = false
+    @State private var presets: [TripPreset] = []
+    @State private var presetName = ""
+    @State private var showsPresetName = false
+    @State private var addingPreset = false
+    @State private var pickedPresetEndpoint = false
+    @State private var activePresetID: UUID?
+    @State private var tripBeforePreset: TripDraft?
+    @State private var presetSetupStart: (trip: TripDraft, presetID: UUID?)?
+    @State private var preferencesStep: PreferencesStep = .modes
+
+    private struct TripDraft {
+        let origin: PlannerPlace?
+        let destination: PlannerPlace?
+        let preferences: TravelPreferences
+        let step: PreferencesStep
+    }
+
+    private enum PreferencesStep {
+        case modes, limits, collapsed
+    }
+
     @State private var origin: PlannerPlace?
     @State private var destination: PlannerPlace?
     @State private var selectedJourney: PlannedJourney?
@@ -21,7 +65,7 @@ struct PlannerScreen: View {
     @State private var activeField: TripField?
     @State private var searchSeed = ""
     @State private var isLoading = false
-    @State private var routeError: String?
+    @State private var canRetryPlanning = false
 
     private let heading = Color(red: 24 / 255, green: 47 / 255, blue: 68 / 255)
     private let blue = Color(red: 25 / 255, green: 101 / 255, blue: 215 / 255)
@@ -54,26 +98,38 @@ struct PlannerScreen: View {
                             .strokeBorder(Color(red: 0.91, green: 0.93, blue: 0.95))
                     }
 
-                    Button {
-                        showsTravelPreferences = true
-                    } label: {
-                        Label("Travel preferences", systemImage: "slider.horizontal.3")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 40)
-                            .background(.white, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(heading)
-                    .disabled(isLoading)
+                    presetBar
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            chip("Daily Commute") { selectCommute() }
-                            chip("Gym") { openSearch(.destination, seed: "Gym") }
-                            chip("Weekend") { openSearch(.destination) }
+                    switch preferencesStep {
+                    case .modes:
+                        travelModesCard
+                    case .limits:
+                        TravelPreferencesView(preferences: travelPreferences,
+                                              startsInModeSelection: addingPreset,
+                                              allowsBookmark: !addingPreset,
+                                              onCancel: {
+                            if addingPreset {
+                                cancelPresetSetup()
+                            } else {
+                                preferencesStep = .collapsed
+                            }
+                        }, onBookmark: { updated in
+                            rememberTripBeforePreset()
+                            if addingPreset { return }
+                            applyPreferences(updated)
+                            if origin == nil || destination == nil {
+                                addingPreset = true
+                                advancePresetSetup()
+                            } else {
+                                askForPresetName()
+                            }
+                        }) { updated in
+                            applyPreferences(updated)
+                            if addingPreset { askForPresetName() }
                         }
-                        .padding(.leading, 7)
+                        .id(addingPreset)
+                    case .collapsed:
+                        preferencesSummary
                     }
                 }
                 .padding(.horizontal, 16)
@@ -81,11 +137,7 @@ struct PlannerScreen: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 10) {
-                    if let routeError {
-                        Text(routeError)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    } else if let selectedJourney {
+                    if let selectedJourney {
                         Text("\(selectedJourney.minutes) min · \(selectedJourney.title)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(heading)
@@ -98,7 +150,7 @@ struct PlannerScreen: View {
                             if isLoading {
                                 ProgressView().tint(.white)
                             } else {
-                                Label("Find journeys", systemImage: "arrow.right")
+                                Label(canRetryPlanning ? "Try again" : "Find journeys", systemImage: "arrow.right")
                                     .labelStyle(TrailingIconLabelStyle())
                                     .font(.system(size: 16, weight: .bold))
                             }
@@ -110,23 +162,29 @@ struct PlannerScreen: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isLoading)
-                    .accessibilityLabel(isLoading ? "Finding journey" : "Find journeys")
+                    .disabled(addingPreset)
+                    .accessibilityLabel(isLoading ? "Finding journey" : (canRetryPlanning ? "Try again" : "Find journeys"))
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .background(.white)
             }
-            .sheet(item: $activeField) { field in
+            .sheet(item: $activeField, onDismiss: continueAddingPreset) { field in
                 PlaceSearchScreen(title: field.title, initialQuery: searchSeed) { place in
                     switch field {
                     case .origin: origin = place
                     case .destination: destination = place
                     }
+                    pickedPresetEndpoint = addingPreset
                     activeField = nil
+                    if !addingPreset {
+                        activePresetID = nil
+                        tripBeforePreset = nil
+                    }
                     clearJourneyResults()
                 }
             }
-            .sheet(isPresented: $showsJourneys) {
+            .fullScreenCover(isPresented: $showsJourneys) {
                 if let planningResponse, let origin, let destination {
                     JourneyResultsView(response: planningResponse,
                                        origin: origin.name, destination: destination.name) { journey in
@@ -134,16 +192,111 @@ struct PlannerScreen: View {
                     }
                 }
             }
-            .sheet(isPresented: $showsTravelPreferences) {
-                TravelPreferencesView(preferences: travelPreferences) { updated in
-                    guard updated != travelPreferences else { return }
-                    travelPreferences = updated
-                    selectedJourney = nil
-                    planningResponse = nil
-                    routeError = nil
-                }
+            .alert("Add preset", isPresented: $showsPresetName) {
+                TextField("Preset name", text: $presetName)
+                Button("Cancel", role: .cancel, action: cancelPresetSetup)
+                Button("Add") { addPreset() }
+                    .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .preferredColorScheme(.light)
+    }
+
+    private var controlsBorder: Color {
+        Color(red: 0.88, green: 0.92, blue: 0.94)
+    }
+
+    private var travelModesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Select Travel Modes")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            HStack(spacing: 6) {
+                modeTile("Drive", icon: "car.fill", tint: .blue,
+                         selected: travelPreferences.hasDrive) {
+                    let enabled = travelPreferences.hasDrive
+                    travelPreferences.initialDrive = !enabled
+                    travelPreferences.finalDrive = false
+                }
+                modeTile("Bike", icon: "bicycle", tint: .orange,
+                         selected: travelPreferences.hasBike) {
+                    let enabled = travelPreferences.hasBike
+                    travelPreferences.initialBike = !enabled
+                    travelPreferences.finalBike = false
+                }
+                modeTile("Transit", icon: "tram.fill", tint: .green,
+                         selected: travelPreferences.limitsTransit) {
+                    travelPreferences.limitsTransit.toggle()
+                }
+            }
+
+            Button {
+                preferencesStep = .limits
+            } label: {
+                HStack(spacing: 5) {
+                    Text("Next")
+                    Image(systemName: "arrow.right")
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.leading, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .foregroundStyle(heading)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .background(.white, in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(controlsBorder)
+                .allowsHitTesting(false)
+        }
+        .disabled(isLoading)
+    }
+
+    private func modeTile(_ title: String, icon: String, tint: Color,
+                          selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            activePresetID = nil
+            clearJourneyResults()
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    modeIcon(icon, tint: tint)
+                    Text(title).fixedSize()
+                }
+                VStack(spacing: 3) {
+                    modeIcon(icon, tint: tint)
+                    Text(title)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, 4)
+            .background(selected ? tint.opacity(0.14) : Color(red: 0.97, green: 0.98, blue: 0.98),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(selected ? tint : controlsBorder, lineWidth: selected ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func modeIcon(_ icon: String, tint: Color) -> some View {
+        Image(systemName: icon)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(tint)
+            .frame(width: 26, height: 26)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityHidden(true)
     }
 
     private func addressRow(_ field: TripField, place: PlannerPlace?, color: Color) -> some View {
@@ -169,20 +322,226 @@ struct PlannerScreen: View {
         .disabled(isLoading)
     }
 
-    private func chip(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(red: 80 / 255, green: 100 / 255, blue: 118 / 255))
-                .padding(.horizontal, 12)
-                .frame(height: 29)
-                .background(.white, in: Capsule())
-                .overlay { Capsule().strokeBorder(Color(red: 0.81, green: 0.84, blue: 0.87)) }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+    private var presetBar: some View {
+        ViewThatFits(in: .horizontal) {
+            presetButtons.fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal, showsIndicators: false) { presetButtons }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .disabled(isLoading || addingPreset)
+    }
+
+    private var presetButtons: some View {
+        HStack(spacing: 8) {
+            ForEach(presets) { preset in
+                Button {
+                    if activePresetID == preset.id {
+                        deselectPreset()
+                        return
+                    }
+                    rememberTripBeforePreset()
+                    origin = preset.origin.place
+                    destination = preset.destination.place
+                    travelPreferences = preset.preferences
+                    activePresetID = preset.id
+                    preferencesStep = .collapsed
+                    clearJourneyResults()
+                } label: {
+                    Text(preset.name)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 160)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(activePresetID == preset.id ? Color.white : heading)
+                        .background(activePresetID == preset.id ? heading : Color.white, in: Capsule())
+                        .overlay { Capsule().strokeBorder(controlsBorder) }
+                        .frame(minHeight: 44)
+                }
+                .accessibilityAddTraits(activePresetID == preset.id ? [.isSelected] : [])
+            }
+
+            Button(action: beginNewPreset) {
+                Label("Add preset", systemImage: "plus")
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(heading)
+        .buttonStyle(.plain)
+    }
+
+    private func beginNewPreset() {
+        presetSetupStart = (TripDraft(origin: origin, destination: destination,
+                                      preferences: travelPreferences, step: preferencesStep),
+                            activePresetID)
+        rememberTripBeforePreset()
+        activePresetID = nil
+        origin = nil
+        destination = nil
+        travelPreferences = TravelPreferences()
+        clearJourneyResults()
+        addingPreset = true
+        advancePresetSetup()
+    }
+
+    private func cancelPresetSetup() {
+        addingPreset = false
+        if let start = presetSetupStart {
+            origin = start.trip.origin
+            destination = start.trip.destination
+            travelPreferences = start.trip.preferences
+            preferencesStep = start.trip.step
+            activePresetID = start.presetID
+        } else {
+            preferencesStep = .collapsed
+        }
+        presetSetupStart = nil
+        if activePresetID == nil { tripBeforePreset = nil }
+        clearJourneyResults()
+    }
+
+    private func rememberTripBeforePreset() {
+        guard activePresetID == nil, tripBeforePreset == nil else { return }
+        tripBeforePreset = TripDraft(origin: origin, destination: destination,
+                                     preferences: travelPreferences, step: preferencesStep)
+    }
+
+    private func deselectPreset() {
+        origin = tripBeforePreset?.origin
+        destination = tripBeforePreset?.destination
+        travelPreferences = tripBeforePreset?.preferences ?? TravelPreferences()
+        preferencesStep = tripBeforePreset?.step ?? .modes
+        tripBeforePreset = nil
+        activePresetID = nil
+        addingPreset = false
+        clearJourneyResults()
+    }
+
+    private func continueAddingPreset() {
+        guard addingPreset else { return }
+        guard pickedPresetEndpoint else {
+            cancelPresetSetup()
+            return
+        }
+        pickedPresetEndpoint = false
+        advancePresetSetup()
+    }
+
+    private func advancePresetSetup() {
+        if origin == nil {
+            openSearch(.origin)
+        } else if destination == nil {
+            openSearch(.destination)
+        } else {
+            preferencesStep = .limits
+        }
+    }
+
+    private func askForPresetName() {
+        addingPreset = false
+        presetName = ""
+        showsPresetName = true
+    }
+
+    private func applyPreferences(_ updated: TravelPreferences) {
+        if updated != travelPreferences {
+            travelPreferences = updated
+            if activePresetID != nil && !addingPreset {
+                tripBeforePreset = nil
+            }
+            activePresetID = nil
+            clearJourneyResults()
+        }
+        preferencesStep = .collapsed
+    }
+
+    private func addPreset() {
+        let name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let origin, let destination, !name.isEmpty else { return }
+        let preset = TripPreset(name: name, origin: .init(origin), destination: .init(destination),
+                                preferences: travelPreferences)
+        presets.append(preset)
+        presetSetupStart = nil
+        activePresetID = preset.id
+    }
+
+    private var preferencesSummary: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                HStack(spacing: 0) {
+                    if travelPreferences.initialDrive { summarySegment("car.fill", travelPreferences.initialDriveMinutes, .blue) }
+                    if travelPreferences.initialBike { summarySegment("bicycle", travelPreferences.initialBikeMinutes, .orange) }
+                    if travelPreferences.limitsTransit { summarySegment("tram.fill", nil, .green) }
+                    if travelPreferences.limitsTransit && travelPreferences.finalDrive { summarySegment("car.fill", travelPreferences.finalDriveMinutes, .blue) }
+                    if travelPreferences.limitsTransit && travelPreferences.finalBike { summarySegment("bicycle", travelPreferences.finalBikeMinutes, .orange) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    preferencesStep = .limits
+                } label: {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(heading, in: RoundedRectangle(cornerRadius: 11))
+                }
+                .accessibilityLabel("Edit travel preferences")
+            }
+            HStack(spacing: 4) {
+                if travelPreferences.initialDrive && travelPreferences.requiresParking && travelPreferences.limitsTransit {
+                    Image(systemName: "parkingsign.circle").modifier(PreferenceBadge(tint: .blue))
+                }
+                if travelPreferences.limitsTransit {
+                    Text("≤\(travelPreferences.maxTransfers)").modifier(PreferenceBadge(tint: .green))
+                }
+                if travelPreferences.limitsWalking {
+                    Label("\(travelPreferences.walkingMinutes > 60 ? "1h+" : "\(travelPreferences.walkingMinutes)m")",
+                          systemImage: "figure.walk")
+                        .modifier(PreferenceBadge(tint: .gray))
+                }
+                Button {
+                    preferencesStep = .limits
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundStyle(heading)
+                        .padding(6)
+                        .background(.white, in: Capsule())
+                }
+                .accessibilityLabel("Additional preferences")
+            }
         }
         .buttonStyle(.plain)
         .disabled(isLoading)
+    }
+
+    private struct PreferenceBadge: ViewModifier {
+        let tint: Color
+
+        func body(content: Content) -> some View {
+            content.font(.caption2.weight(.semibold))
+                .padding(.horizontal, 7).padding(.vertical, 5)
+                .foregroundStyle(.white)
+                .background(tint, in: Capsule())
+        }
+    }
+
+    private func summarySegment(_ icon: String, _ minutes: Int?, _ tint: Color) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                if let minutes { Text(minutes > 120 ? "2h+" : "\(minutes)m").fixedSize() }
+            }
+            Image(systemName: icon)
+        }
+        .font(.caption.weight(.semibold))
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .foregroundStyle(.white)
+        .background(tint)
     }
 
     private func openSearch(_ field: TripField, seed: String = "") {
@@ -190,20 +549,10 @@ struct PlannerScreen: View {
         activeField = field
     }
 
-    private func selectCommute() {
-        let start = PlannerPlace(name: "University of Waterloo",
-                                 coordinate: .init(latitude: 43.4723, longitude: -80.5449))
-        let end = PlannerPlace(name: "Conestoga Mall",
-                               coordinate: .init(latitude: 43.4977, longitude: -80.5273))
-        origin = start
-        destination = end
-        clearJourneyResults()
-    }
-
     private func clearJourneyResults() {
         selectedJourney = nil
         planningResponse = nil
-        routeError = nil
+        canRetryPlanning = false
     }
 
     private func findJourney() {
@@ -216,8 +565,9 @@ struct PlannerScreen: View {
             return
         }
 
-        routeError = nil
+        canRetryPlanning = false
         let constraints = travelPreferences.constraints
+        let driveOnly = travelPreferences.isDriveOnly
         isLoading = true
         Task {
             defer { isLoading = false }
@@ -226,13 +576,13 @@ struct PlannerScreen: View {
                     from: origin.planningLocation, to: destination.planningLocation,
                     constraints: constraints
                 )
-                planningResponse = response
+                planningResponse = driveOnly
+                    ? PlanningResponse(journeys: response.journeys.filter { $0.journeyType == "DRIVE_ONLY" },
+                                       isPartial: response.isPartial, errors: response.errors)
+                    : response
                 showsJourneys = true
-            } catch let error as URLError where error.code == .cannotConnectToHost
-                || error.code == .cannotFindHost || error.code == .timedOut {
-                routeError = "Couldn’t reach WayWise. Check that the backend is running and try again."
             } catch {
-                routeError = error.localizedDescription
+                canRetryPlanning = true
             }
         }
     }
