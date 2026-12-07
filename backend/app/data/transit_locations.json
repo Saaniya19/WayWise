@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0",
-  "generatedOn": "2026-11-08",
+  "generatedOn": "2026-12-06",
   "notes": "Station coordinates are GTFS boarding coordinates, NOT parking entrance coordinates. Published parking space counts are capacity, NOT real-time availability. Pending candidates are not yet routable.",
   "transitStations": [
     {
@@ -748,9 +748,9 @@
         "lastVerified": "2026-11-08"
       },
       "parking": {
-        "status": "unknown",
-        "sourceUrl": null,
-        "lastVerified": null
+        "status": "paid_only",
+        "sourceUrl": "https://www.gotransit.com/en/free-parking-at-go-stations",
+        "lastVerified": "2026-12-06"
       }
     },
     {
@@ -792,9 +792,9 @@
         "lastVerified": "2026-11-08"
       },
       "parking": {
-        "status": "unknown",
-        "sourceUrl": null,
-        "lastVerified": null
+        "status": "paid_only",
+        "sourceUrl": "https://www.gotransit.com/en/free-parking-at-go-stations",
+        "lastVerified": "2026-12-06"
       }
     },
     {
@@ -968,9 +968,9 @@
         "lastVerified": "2026-11-08"
       },
       "parking": {
-        "status": "unknown",
-        "sourceUrl": null,
-        "lastVerified": null
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station/me/station-details",
+        "lastVerified": "2026-12-06"
       }
     },
     {
@@ -1596,6 +1596,160 @@
         "sourceUrl": null,
         "lastVerified": null
       }
+    },
+    {
+      "id": "GO:02184",
+      "gtfsStopIds": {
+        "GO": "02184"
+      },
+      "name": "Sportsworld Dr. @ Hwy. 8 Park & Ride",
+      "latitude": 43.4099274,
+      "longitude": -80.3925095,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/02184/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/02184/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:02163",
+      "gtfsStopIds": {
+        "GO": "02163"
+      },
+      "name": "Trafalgar Rd. @ Hwy. 407 Park & Ride",
+      "latitude": 43.506545,
+      "longitude": -79.745813,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/02163/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/02163/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:02151",
+      "gtfsStopIds": {
+        "GO": "02151"
+      },
+      "name": "Regional Rd. 25 @ Hwy. 401 Park & Ride",
+      "latitude": 43.5274849,
+      "longitude": -79.9038162,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/02151/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/02151/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00354",
+      "gtfsStopIds": {
+        "GO": "00354"
+      },
+      "name": "Hurontario St. @ Hwy. 407 Park & Ride",
+      "latitude": 43.6521416,
+      "longitude": -79.7108765,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/00354/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/00354/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00337",
+      "gtfsStopIds": {
+        "GO": "00337"
+      },
+      "name": "Brock Rd. @ McLean Rd. (Aberfoyle) Park & Ride",
+      "latitude": 43.4609909,
+      "longitude": -80.133667,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/00337/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/00337/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00139",
+      "gtfsStopIds": {
+        "GO": "00139"
+      },
+      "name": "Dundas St. @ Hwy. 407 Park & Ride",
+      "latitude": 43.388744,
+      "longitude": -79.828513,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/00139/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/00139/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00132",
+      "gtfsStopIds": {
+        "GO": "00132"
+      },
+      "name": "Square One",
+      "latitude": 43.5945549,
+      "longitude": -79.6475983,
+      "services": [
+        "GO"
+      ],
+      "source": {
+        "type": "official_gtfs",
+        "url": "https://www.gotransit.com/find-a-station-or-stop/00132/station-details",
+        "lastVerified": "2026-12-06"
+      },
+      "parking": {
+        "status": "free",
+        "sourceUrl": "https://www.gotransit.com/en/find-a-station-or-stop/00132/station-details",
+        "lastVerified": "2026-12-06"
+      }
     }
   ],
   "parkingSites": [
@@ -1696,6 +1850,132 @@
         "url": "https://www.gotransit.com/en/find-a-station-or-stop/mo/station-details",
         "lastVerified": "2026-11-08"
       }
+    },
+    {
+      "id": "GO:02184:parking:main",
+      "name": "Sportsworld Dr. @ Hwy. 8 Park & Ride - MTO Carpool Lot",
+      "stationId": "GO:02184",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02184/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:02163:parking:main",
+      "name": "Trafalgar Rd. @ Hwy. 407 Park & Ride - MTO Carpool Lot",
+      "stationId": "GO:02163",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02163/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:02151:parking:main",
+      "name": "Regional Rd. 25 @ Hwy. 401 Park & Ride - MTO Carpool Lot",
+      "stationId": "GO:02151",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02151/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00354:parking:main",
+      "name": "Hurontario St. @ Hwy. 407 Park & Ride - Park & Ride",
+      "stationId": "GO:00354",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00354/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00337:parking:main",
+      "name": "Brock Rd. @ McLean Rd. (Aberfoyle) Park & Ride - Park & Ride",
+      "stationId": "GO:00337",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00337/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00139:parking:main",
+      "name": "Dundas St. @ Hwy. 407 Park & Ride - MTO Carpool Lot",
+      "stationId": "GO:00139",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00139/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:00132:parking:main",
+      "name": "Square One - Main Lot",
+      "stationId": "GO:00132",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00132/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:ME:parking:main",
+      "name": "Meadowvale GO - Main Lot",
+      "stationId": "GO:ME",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station/me/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "GO:ME:parking:north",
+      "name": "Meadowvale GO - North Lot",
+      "stationId": "GO:ME",
+      "latitude": null,
+      "longitude": null,
+      "coordinatesStatus": "not_verified",
+      "parkingType": "free_customer",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station/me/station-details",
+        "lastVerified": "2026-12-06"
+      }
     }
   ],
   "transferCandidates": [
@@ -1782,7 +2062,114 @@
         "url": "https://www.gotransit.com/en/find-a-station-or-stop/mo/station-details",
         "lastVerified": "2026-11-08"
       }
+    },
+    {
+      "id": "transfer:GO:02184:parking:main",
+      "parkingSiteId": "GO:02184:parking:main",
+      "boardingStopId": "GO:02184",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02184/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:02163:parking:main",
+      "parkingSiteId": "GO:02163:parking:main",
+      "boardingStopId": "GO:02163",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02163/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:02151:parking:main",
+      "parkingSiteId": "GO:02151:parking:main",
+      "boardingStopId": "GO:02151",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/02151/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:00354:parking:main",
+      "parkingSiteId": "GO:00354:parking:main",
+      "boardingStopId": "GO:00354",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00354/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:00337:parking:main",
+      "parkingSiteId": "GO:00337:parking:main",
+      "boardingStopId": "GO:00337",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00337/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:00139:parking:main",
+      "parkingSiteId": "GO:00139:parking:main",
+      "boardingStopId": "GO:00139",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00139/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:00132:parking:main",
+      "parkingSiteId": "GO:00132:parking:main",
+      "boardingStopId": "GO:00132",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station-or-stop/00132/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:ME:parking:main",
+      "parkingSiteId": "GO:ME:parking:main",
+      "boardingStopId": "GO:ME",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station/me/station-details",
+        "lastVerified": "2026-12-06"
+      }
+    },
+    {
+      "id": "transfer:GO:ME:parking:north",
+      "parkingSiteId": "GO:ME:parking:north",
+      "boardingStopId": "GO:ME",
+      "walkingAccess": null,
+      "status": "pending_walking_verification",
+      "source": {
+        "type": "official_station_page",
+        "url": "https://www.gotransit.com/en/find-a-station/me/station-details",
+        "lastVerified": "2026-12-06"
+      }
     }
   ]
 }
-
