@@ -27,22 +27,14 @@ struct JourneyResultsView: View {
                     HStack {
                         Text("Journey options").font(.title3.bold())
                         Spacer()
-                        Text("\(response.journeys.count) routes").font(.subheadline)
+                        Text(response.journeys.count == 1 ? "1 route" : "\(response.journeys.count) routes").font(.subheadline)
                             .foregroundStyle(.secondary)
-                    }
-
-                    if response.isPartial || !response.errors.isEmpty {
-                        Label(response.errors.first?.message ?? "Some options may be missing.",
-                              systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
                     }
 
                     if response.journeys.isEmpty {
                         ContentUnavailableView(
-                            response.errors.isEmpty && !response.isPartial
-                                ? "No journeys found" : "Planning incomplete",
-                            systemImage: "map",
-                            description: Text("Go back to edit your trip or try again.")
+                            "No journeys found", systemImage: "map",
+                            description: Text("Go back to adjust your trip or try again.")
                         )
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -73,6 +65,11 @@ struct JourneyResultsView: View {
             }
             .background(surface)
             .foregroundStyle(ink)
+            .safeAreaInset(edge: .bottom) {
+                if let journey = orderedJourneys.first {
+                    startButton(journey)
+                }
+            }
             .navigationTitle("WayWise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -103,6 +100,17 @@ struct JourneyResultsView: View {
 
     private func summary(_ journey: PlannedJourney, showChevron: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            let tags = routeTags(for: journey)
+            if !tags.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(tags, id: \.self) { routeTag($0) }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(tags, id: \.self) { routeTag($0) }
+                    }
+                }
+            }
             Text(journey.title.uppercased()).font(.caption.bold()).foregroundStyle(.teal)
             HStack(alignment: .firstTextBaseline) {
                 Text("\(clock(journey.departureTime)) – \(clock(journey.arrivalTime))")
@@ -136,6 +144,40 @@ struct JourneyResultsView: View {
         }
         .padding(14)
         .background(.white, in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(response.journeys.first?.id == journey.id
+                              ? Color.teal.opacity(0.35) : ink.opacity(0.10))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func routeTags(for journey: PlannedJourney) -> [String] {
+        let routes = response.journeys
+        var tags: [String] = []
+        if routes.first?.id == journey.id {
+            tags.append("Best match")
+        }
+        if routes.count > 1 {
+            if routes.min(by: { $0.totalDurationSeconds < $1.totalDurationSeconds })?.id == journey.id {
+                tags.append("Fastest")
+            }
+            if routes.min(by: { $0.walkingSeconds < $1.walkingSeconds })?.id == journey.id {
+                tags.append("Least walking")
+            }
+        }
+        return tags
+    }
+
+    private func routeTag(_ title: String) -> some View {
+        let accent: Color = title == "Best match" ? .teal : (title == "Fastest" ? blue : ink)
+        return Text(title)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .foregroundStyle(accent)
+            .background(accent.opacity(0.10), in: Capsule())
+            .fixedSize()
     }
 
     private func details(_ journey: PlannedJourney) -> some View {
@@ -170,21 +212,23 @@ struct JourneyResultsView: View {
         .background(surface)
         .navigationTitle("Route details")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            Button {
-                onSelect(journey)
-                dismiss()
-            } label: {
-                Label("Show on map", systemImage: "arrow.right")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(blue, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(16)
-            .background(.white)
+        .safeAreaInset(edge: .bottom) { startButton(journey) }
+    }
+
+    private func startButton(_ journey: PlannedJourney) -> some View {
+        Button {
+            onSelect(journey)
+            dismiss()
+        } label: {
+            Label("Start journey", systemImage: "arrow.right")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(blue, in: Capsule())
         }
+        .buttonStyle(.plain)
+        .padding(16)
+        .background(.white)
     }
 
     private func clock(_ timestamp: String) -> String {
