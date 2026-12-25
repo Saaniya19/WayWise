@@ -83,14 +83,14 @@ struct TravelConstraints: Encodable {
 
     struct AccessLimit: Encodable {
         let limitType = "TIME"
-        let maxInitialSeconds: TimeLimit?
-        let maxFinalSeconds: TimeLimit?
+        let initialLimit: TimeLimit?
+        let finalLimit: TimeLimit?
     }
 
     struct DrivingLimit: Encodable {
         let limitType = "TIME"
-        let maxInitialSeconds: TimeLimit?
-        let maxFinalSeconds: TimeLimit?
+        let initialLimit: TimeLimit?
+        let finalLimit: TimeLimit?
         let requiresParking: Bool
     }
 

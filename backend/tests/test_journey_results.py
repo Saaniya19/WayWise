@@ -6,7 +6,8 @@ from app.core.metrics import RequestMetrics
 from app.models.common import Location
 from app.models.journey import TransitDetails
 from app.models.planning import TravelConstraints
-from app.services.journey_composer import build_journey, make_segment
+from app.services.journey_composer import build_journey
+from app.services.segment_builder import create_segment
 from app.services.journey_results import process_journey_results
 
 
@@ -19,7 +20,7 @@ OTHER_PARKING = Location(latitude=43.46, longitude=-80.5001)
 
 def direct(mode, seconds):
     return build_journey([
-        make_segment(
+        create_segment(
             mode, ORIGIN, DESTINATION, DEPARTURE, seconds, distance_meters=1000,
         ),
     ], DEPARTURE)
@@ -34,7 +35,7 @@ def via_transit(
 
     def add(kind, end, seconds, **kwargs):
         nonlocal current_location, clock
-        segment = make_segment(kind, current_location, end, clock, seconds, **kwargs)
+        segment = create_segment(kind, current_location, end, clock, seconds, **kwargs)
         segments.append(segment)
         current_location, clock = segment.endLocation, segment.endTime
 
@@ -68,7 +69,7 @@ def test_returns_fastest_walk_only_and_keeps_direct_drive_options():
 
     result = process(
         [slow_walk, *drives, fast_walk],
-        driving={"limitType": "TIME", "maxInitialSeconds": 600},
+        driving={"limitType": "TIME", "initialLimit": 600},
     )
 
     assert result.journeys == [*drives, fast_walk]
@@ -83,7 +84,7 @@ def test_filter_before_choosing_fastest_drive_to_same_scheduled_rides():
 
     result = process(
         [fastest_but_too_far, slow, fastest_eligible],
-        driving={"limitType": "DISTANCE", "maxInitialKm": 4},
+        driving={"limitType": "DISTANCE", "initialLimit": 4},
         transit={"maxTransfers": 0},
     )
 
@@ -102,7 +103,7 @@ def test_keeps_different_parking_locations_and_scheduled_rides():
 
     result = process(
         [slow, different_parking, later_bus, different_bus, fast, walk_to_bus],
-        driving={"limitType": "TIME", "maxInitialSeconds": 600},
+        driving={"limitType": "TIME", "initialLimit": 600},
         transit={"maxTransfers": 0},
     )
 
@@ -127,7 +128,7 @@ def test_keeps_fastest_walking_alternative_for_the_same_rides():
     ("journey", "constraints"),
     [
         (direct("DRIVE", 100), {}),
-        (direct("BIKE", 100), {"biking": {"limitType": "TIME", "maxFinalSeconds": 600}}),
+        (direct("BIKE", 100), {"biking": {"limitType": "TIME", "finalLimit": 600}}),
         (via_transit(), {}),
         (direct("WALK", 600), {"maxWalkingSegmentMinutes": 2}),
     ],
@@ -154,7 +155,7 @@ def test_pipeline_removes_exact_duplicates_and_ranks_without_a_result_cap():
 
     result = process(
         [slow, duplicated, fastest, duplicated.model_copy(update={"id": "another-id"})],
-        driving={"limitType": "TIME", "maxInitialSeconds": 600},
+        driving={"limitType": "TIME", "initialLimit": 600},
     )
 
     assert [journey.totalDurationSeconds for journey in result.journeys] == [180, 300, 450]

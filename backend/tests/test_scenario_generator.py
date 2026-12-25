@@ -1,3 +1,4 @@
+
 import pytest
 
 from app.models.candidates import TransferCandidate, TransitStation
@@ -6,8 +7,6 @@ from app.models.planning import NO_LIMIT, TravelConstraints
 from app.models.routing import TravelMode
 from app.services.scenario_generator import (
     TransitScenario,
-    eligible_baseline_modes,
-    eligible_movement_modes,
     generate_transit_scenarios,
 )
 
@@ -22,49 +21,73 @@ TRANSIT = TravelMode.TRANSIT
 def test_walking_is_always_explored(walking_limit):
     constraints = TravelConstraints(maxWalkingSegmentMinutes=walking_limit)
 
-    assert eligible_movement_modes(constraints, initial=True) == (WALK,)
-    assert eligible_movement_modes(constraints, initial=False) == (WALK,)
-    assert eligible_baseline_modes(constraints) == (WALK,)
+    assert constraints.access_modes == (WALK,)
+    assert constraints.egress_modes == (WALK,)
+    assert constraints.direct_search_modes == (WALK,)
 
 
 def test_zero_transfers_still_enables_ordinary_transit():
-    constraints = TravelConstraints.model_validate({"transit": {"maxTransfers": 0}})
+    constraints = TravelConstraints.model_validate({
+        "transit": {"maxTransfers": 0}
+    })
 
-    assert eligible_baseline_modes(constraints) == (WALK, TRANSIT)
+    assert constraints.direct_search_modes == (WALK, TRANSIT)
 
 
 def test_initial_drive_and_final_bike_are_independent():
     constraints = TravelConstraints.model_validate({
-        "driving": {"limitType": "TIME", "maxInitialSeconds": 600, "maxFinalSeconds": 0},
-        "biking": {"limitType": "DISTANCE", "maxFinalKm": NO_LIMIT},
+        "driving": {
+            "limitType": "TIME",
+            "initialLimit": 600,
+            "finalLimit": 0,
+        },
+        "biking": {
+            "limitType": "DISTANCE",
+            "finalLimit": NO_LIMIT,
+        },
     })
 
-    assert eligible_movement_modes(constraints, initial=True) == (WALK, DRIVE)
-    assert eligible_movement_modes(constraints, initial=False) == (WALK, BIKE)
-    assert eligible_baseline_modes(constraints) == (WALK, DRIVE)
+    assert constraints.access_modes == (WALK, DRIVE)
+    assert constraints.egress_modes == (WALK, BIKE)
+    assert constraints.direct_search_modes == (WALK, DRIVE)
 
 
 def test_initial_bike_and_final_drive_are_independent():
     constraints = TravelConstraints.model_validate({
-        "biking": {"limitType": "TIME", "maxInitialSeconds": NO_LIMIT},
-        "driving": {"limitType": "DISTANCE", "maxInitialKm": 0, "maxFinalKm": 3},
+        "biking": {
+            "limitType": "TIME",
+            "initialLimit": NO_LIMIT,
+        },
+        "driving": {
+            "limitType": "DISTANCE",
+            "initialLimit": 0,
+            "finalLimit": 3,
+        },
     })
 
-    assert eligible_movement_modes(constraints, initial=True) == (WALK, BIKE)
-    assert eligible_movement_modes(constraints, initial=False) == (WALK, DRIVE)
-    assert eligible_baseline_modes(constraints) == (WALK, BIKE)
+    assert constraints.access_modes == (WALK, BIKE)
+    assert constraints.egress_modes == (WALK, DRIVE)
+    assert constraints.direct_search_modes == (WALK, BIKE)
 
 
 def test_all_modes_enabled():
     constraints = TravelConstraints.model_validate({
-        "driving": {"limitType": "DISTANCE", "maxInitialKm": NO_LIMIT, "maxFinalKm": 5},
-        "biking": {"limitType": "TIME", "maxInitialSeconds": 300, "maxFinalSeconds": NO_LIMIT},
+        "driving": {
+            "limitType": "DISTANCE",
+            "initialLimit": NO_LIMIT,
+            "finalLimit": 5,
+        },
+        "biking": {
+            "limitType": "TIME",
+            "initialLimit": 300,
+            "finalLimit": NO_LIMIT,
+        },
         "transit": {"maxTransfers": 2},
     })
 
-    assert eligible_movement_modes(constraints, initial=True) == (WALK, DRIVE, BIKE)
-    assert eligible_movement_modes(constraints, initial=False) == (WALK, DRIVE, BIKE)
-    assert eligible_baseline_modes(constraints) == (WALK, DRIVE, BIKE, TRANSIT)
+    assert constraints.access_modes == (WALK, DRIVE, BIKE)
+    assert constraints.egress_modes == (WALK, DRIVE, BIKE)
+    assert constraints.direct_search_modes == (WALK, DRIVE, BIKE, TRANSIT)
 
 
 def make_candidate(station_id, end, mode, duration=60):
@@ -83,13 +106,21 @@ def make_candidate(station_id, end, mode, duration=60):
 @pytest.fixture
 def transfer_constraints():
     return TravelConstraints.model_validate({
-        "driving": {"limitType": "TIME", "maxInitialSeconds": 600},
-        "biking": {"limitType": "DISTANCE", "maxFinalKm": 4},
+        "driving": {
+            "limitType": "TIME",
+            "initialLimit": 600,
+        },
+        "biking": {
+            "limitType": "DISTANCE",
+            "finalLimit": 4,
+        },
         "transit": {"maxTransfers": 2},
     })
 
 
-def test_scenarios_interleave_one_sided_and_combined_mode_pairs(transfer_constraints):
+def test_scenarios_interleave_one_sided_and_combined_mode_pairs(
+    transfer_constraints,
+):
     # Deliberately pass longer durations first to verify that the candidate
     # service's priority is kept, even if it differs from duration order.
     drive_a = make_candidate("a", "ACCESS", DRIVE, duration=120)
@@ -115,7 +146,9 @@ def test_scenarios_interleave_one_sided_and_combined_mode_pairs(transfer_constra
     ]
 
 
-def test_scenarios_keep_first_candidate_per_side_mode_and_station(transfer_constraints):
+def test_scenarios_keep_first_candidate_per_side_mode_and_station(
+    transfer_constraints,
+):
     drive = make_candidate("a", "ACCESS", DRIVE)
     duplicate_drive = make_candidate("a", "ACCESS", DRIVE, duration=10)
     bike = make_candidate("a", "EGRESS", BIKE)
@@ -133,7 +166,9 @@ def test_scenarios_keep_first_candidate_per_side_mode_and_station(transfer_const
     ]
 
 
-def test_scenarios_skip_ineligible_modes_and_wrong_ends(transfer_constraints):
+def test_scenarios_skip_ineligible_modes_and_wrong_ends(
+    transfer_constraints,
+):
     drive = make_candidate("a", "ACCESS", DRIVE)
 
     assert generate_transit_scenarios(
@@ -149,7 +184,9 @@ def test_scenarios_skip_ineligible_modes_and_wrong_ends(transfer_constraints):
 
 
 def test_no_transfer_scenarios_without_transit(transfer_constraints):
-    constraints = transfer_constraints.model_copy(update={"transit": None})
+    constraints = transfer_constraints.model_copy(
+        update={"transit": None}
+    )
 
     assert generate_transit_scenarios(
         constraints,
@@ -160,5 +197,7 @@ def test_no_transfer_scenarios_without_transit(transfer_constraints):
 
 def test_no_transfer_scenarios_without_candidates(transfer_constraints):
     assert generate_transit_scenarios(
-        transfer_constraints, initial_candidates=[], final_candidates=[]
+        transfer_constraints,
+        initial_candidates=[],
+        final_candidates=[],
     ) == []

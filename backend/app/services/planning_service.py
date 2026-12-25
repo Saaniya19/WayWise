@@ -1,6 +1,5 @@
 import asyncio
 from collections.abc import Awaitable
-from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from anyio import create_task_group, move_on_after
@@ -10,7 +9,7 @@ from app.core.metrics import RequestMetrics
 from app.models.candidates import CandidateEnd, TransferCandidate
 from app.models.common import Location
 from app.models.journey import Journey
-from app.models.planning import PlanningError, PlanningRequest, PlanningResponse
+from app.models.planning import PlanningRequest, PlanningResponse, PlanningSearchResult
 from app.models.routing import TravelMode
 from app.services.google_routes_client import (
     GoogleRoutesAuthenticationError,
@@ -27,8 +26,6 @@ from app.services.journey_results import process_journey_results
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
     TransitScenario,
-    eligible_baseline_modes,
-    eligible_movement_modes,
     generate_transit_scenarios,
 )
 from app.services.transfer_candidates import find_driving_candidates_for_request
@@ -44,7 +41,6 @@ async def explore_baseline(
     """Explore the supplied eligible mode from origin to destination."""
     if departure_time.utcoffset() is None:
         raise ValueError("departure_time must be timezone-aware")
-    departure_time = departure_time.astimezone(timezone.utc).replace(microsecond=0)
 
     if mode == TravelMode.TRANSIT:
         return await compose_journey_alternatives(
@@ -95,48 +91,35 @@ async def explore_transit_scenario(
         diagnostics=diagnostics,
     )
 
-
-@dataclass
-class PlanningSearchResult:
-    departure_time: datetime
-    journeys: list[Journey]
-    errors: list[PlanningError]
-
-    @property
-    def is_partial(self) -> bool:
-        return bool(self.errors)
-
-
 async def explore_plan(
     request: PlanningRequest, *, metrics: RequestMetrics
 ) -> PlanningSearchResult:
     """Run the eligible searches and keep journeys from completed searches."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + PLANNING_TIMEOUT_SECONDS
+
     departure_time = (request.departureTime or datetime.now(timezone.utc)).replace(microsecond=0)
+    
     result = PlanningSearchResult(departure_time, [], [])
     constraints = request.constraints
-    baseline_modes = eligible_baseline_modes(constraints)
-    initial_modes = eligible_movement_modes(constraints, initial=True)
-    final_modes = eligible_movement_modes(constraints, initial=False)
+
+    # Direct drive, walk, bike and ordinary transit when enabled
+    direct_search_modes = constraints.direct_search_modes
+
+    # What modes are allowed to go to/from transfer candidates
+    access_modes = constraints.access_modes
+    egress_modes = constraints.egress_modes
+
     candidate_ends: list[CandidateEnd] = []
     fatal_error: GoogleRoutesAuthenticationError | None = None
 
-    def add_error(code: str, message: str) -> None:
-        error = PlanningError(code=code, message=message, journeyId=None)
-        if error not in result.errors:
-            result.errors.append(error)
-
-    def report_timeout() -> None:
-        add_error("PLANNING_TIMEOUT", "Some searches did not finish before the planning deadline.")
-
     if constraints.transit is not None:
-        if TravelMode.DRIVE in initial_modes:
+        if TravelMode.DRIVE in access_modes:
             candidate_ends.append("ACCESS")
-        if TravelMode.DRIVE in final_modes:
+        if TravelMode.DRIVE in egress_modes:
             candidate_ends.append("EGRESS")
-        if TravelMode.BICYCLE in initial_modes or TravelMode.BICYCLE in final_modes:
-            add_error(
+        if TravelMode.BICYCLE in access_modes or TravelMode.BICYCLE in egress_modes:
+            result.add_error(
                 "BICYCLE_CANDIDATES_UNAVAILABLE",
                 "Bicycle transfer candidates could not be screened.",
             )
@@ -151,11 +134,11 @@ async def explore_plan(
                     fatal_error = error
                     searches.cancel_scope.cancel()
                 elif isinstance(error, TimeoutError):
-                    report_timeout()
+                    result.report_timeout()
                 elif isinstance(error, GoogleRoutesQuotaError):
-                    add_error("UPSTREAM_QUOTA_EXCEEDED", "Google routing quota was exceeded.")
+                    result.add_error("UPSTREAM_QUOTA_EXCEEDED", "Google routing quota was exceeded.")
                 else:
-                    add_error(code, f"{label} could not complete its routing requests.")
+                    result.add_error(code, f"{label} could not complete its routing requests.")
 
             async def collect_journeys(
                 search: Awaitable[list[Journey]], kind: str, label: str
@@ -192,7 +175,7 @@ async def explore_plan(
                         candidates[end] = screened.candidates
                         metrics.increment("transfer_candidates", len(screened.candidates))
                         if screened.failed_station_count:
-                            add_error(
+                            result.add_error(
                                 "CANDIDATE_SEARCH_FAILED",
                                 f"{label} candidate screening could not evaluate "
                                 f"{screened.failed_station_count} station checks.",
@@ -213,7 +196,7 @@ async def explore_plan(
                 metrics.increment("scenarios_generated", len(scenarios))
                 for index, scenario in enumerate(scenarios, start=1):
                     if loop.time() >= deadline:
-                        report_timeout()
+                        result.report_timeout()
                         break
                     searches.start_soon(
                         collect_journeys,
@@ -228,7 +211,7 @@ async def explore_plan(
             with move_on_after(max(0.0, deadline - loop.time())) as planning_timeout:
                 async with create_task_group() as searches:
 
-                    for mode in baseline_modes:
+                    for mode in direct_search_modes:
                         searches.start_soon(
                             collect_journeys,
                             explore_baseline(
@@ -243,7 +226,7 @@ async def explore_plan(
                         searches.start_soon(schedule_transfer_searches)
 
             if planning_timeout.cancel_called:
-                report_timeout()
+                result.report_timeout()
 
     if fatal_error is not None:
         metrics.record_outcome("failed")

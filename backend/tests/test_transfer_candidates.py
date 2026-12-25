@@ -1,3 +1,7 @@
+import asyncio
+from datetime import datetime, timezone
+from unittest.mock import create_autospec
+
 import pytest
 from pydantic import ValidationError
 
@@ -8,12 +12,12 @@ from app.models.planning import NO_LIMIT, DrivingConstraint, TravelConstraints
 from app.models.routing import Route, RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import GoogleRoutesError
+from app.services.route_request_cache import RouteRequestCache
 from app.services.transfer_candidates import (
-    find_destination_candidates,
-    find_origin_candidates,
+    find_driving_candidates_async,
     load_stations,
     parse_catalogue,
-    resolve_no_limit,
+    resolve_no_limit_async,
     straight_line_km,
     straight_line_radius_km,
 )
@@ -74,16 +78,60 @@ class FakeMatrix:
         return distances
 
 
+# Test adapters: exercise the production async API with a fake matrix.
+# Return candidate lists so the original behavioural assertions stay intact.
+def search_candidates(point, constraints, *, end, stations, route_matrix):
+    cache = create_autospec(RouteRequestCache, instance=True)
+    cache.get_route_matrix_async.side_effect = route_matrix
+    result = asyncio.run(find_driving_candidates_async(
+        point, constraints, end=end, route_cache=cache, stations=stations,
+    ))
+    return result.candidates
+
+
+def search_origin_candidates(point, constraints, *, stations, route_matrix):
+    return search_candidates(
+        point, constraints, end="ACCESS", stations=stations,
+        route_matrix=route_matrix,
+    )
+
+
+def search_destination_candidates(point, constraints, *, stations, route_matrix):
+    return search_candidates(
+        point, constraints, end="EGRESS", stations=stations,
+        route_matrix=route_matrix,
+    )
+
+
+def resolve_limits(constraints, origin, destination, *, routes):
+    cache = create_autospec(RouteRequestCache, instance=True)
+
+    async def fetch(origin, destination, mode, departure_time):
+        return routes(origin, destination, mode)
+
+    cache.get_routes_async.side_effect = fetch
+    result = asyncio.run(resolve_no_limit_async(
+        constraints, origin, destination,
+        departure_time=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        route_cache=cache,
+    ))
+    if constraints.driving is None or NO_LIMIT not in (
+        constraints.driving.initialLimit, constraints.driving.finalLimit
+    ):
+        cache.get_routes_async.assert_not_awaited()
+    return result
+
+
 def time_limits(initial=None, final=None, parking=True):
     return TravelConstraints(driving=DrivingConstraint(
         limitType="TIME", requiresParking=parking,
-        maxInitialSeconds=initial, maxFinalSeconds=final))
+        initialLimit=initial, finalLimit=final))
 
 
 def distance_limits(initial=None, final=None, parking=True):
     return TravelConstraints(driving=DrivingConstraint(
         limitType="DISTANCE", requiresParking=parking,
-        maxInitialKm=initial, maxFinalKm=final))
+        initialLimit=initial, finalLimit=final))
 
 
 def ids(candidates):
@@ -94,7 +142,7 @@ def test_origin_time_limit_keeps_stations_within_limit():
     matrix = FakeMatrix()
     # 30 minutes: Kitchener (~3 min) and Guelph (~22 min) qualify.
     # Milton (~53 min) passes the generous pre-filter but not the real check.
-    result = find_origin_candidates(
+    result = search_origin_candidates(
         ORIGIN, time_limits(initial=30 * 60), stations=STATIONS,
         route_matrix=matrix)
 
@@ -105,7 +153,7 @@ def test_origin_time_limit_keeps_stations_within_limit():
 
 def test_origin_requests_drive_from_origin_to_stations():
     matrix = FakeMatrix()
-    find_origin_candidates(ORIGIN, time_limits(initial=30 * 60),
+    search_origin_candidates(ORIGIN, time_limits(initial=30 * 60),
                            stations=STATIONS, route_matrix=matrix)
 
     [call] = matrix.calls
@@ -118,7 +166,7 @@ def test_origin_requests_drive_from_origin_to_stations():
 
 def test_destination_requests_drive_from_stations_to_destination():
     matrix = FakeMatrix()
-    result = find_destination_candidates(
+    result = search_destination_candidates(
         DESTINATION, time_limits(final=50 * 60), stations=STATIONS,
         route_matrix=matrix)
 
@@ -136,9 +184,9 @@ def test_time_limit_allows_constraint_filter_tolerance():
     just_under = guelph_seconds - DRIVING_TIME_TOLERANCE_SECONDS + 1
     just_over = guelph_seconds - DRIVING_TIME_TOLERANCE_SECONDS - 1
 
-    kept = find_origin_candidates(ORIGIN, time_limits(initial=just_under),
+    kept = search_origin_candidates(ORIGIN, time_limits(initial=just_under),
                                   stations=[GUELPH], route_matrix=FakeMatrix())
-    dropped = find_origin_candidates(ORIGIN, time_limits(initial=just_over),
+    dropped = search_origin_candidates(ORIGIN, time_limits(initial=just_over),
                                      stations=[GUELPH],
                                      route_matrix=FakeMatrix())
     assert ids(kept) == ["GO:GL"]
@@ -151,18 +199,18 @@ def test_distance_limit_uses_real_road_distance():
     road = straight * 1.3
 
     # Passes the straight-line pre-filter but fails on road distance.
-    assert find_origin_candidates(
+    assert search_origin_candidates(
         ORIGIN, distance_limits(initial=(straight + road) / 2),
         stations=[GUELPH], route_matrix=FakeMatrix()) == []
 
-    assert ids(find_origin_candidates(
+    assert ids(search_origin_candidates(
         ORIGIN, distance_limits(initial=road + 1),
         stations=[GUELPH], route_matrix=FakeMatrix())) == ["GO:GL"]
 
 
 def test_no_driving_constraint_returns_nothing():
     matrix = FakeMatrix()
-    assert find_origin_candidates(ORIGIN, TravelConstraints(),
+    assert search_origin_candidates(ORIGIN, TravelConstraints(),
                                   stations=STATIONS,
                                   route_matrix=matrix) == []
     assert matrix.calls == []
@@ -171,7 +219,7 @@ def test_no_driving_constraint_returns_nothing():
 def test_missing_limit_for_that_end_returns_nothing():
     matrix = FakeMatrix()
     constraints = time_limits(initial=30 * 60)
-    assert find_destination_candidates(DESTINATION, constraints,
+    assert search_destination_candidates(DESTINATION, constraints,
                                        stations=STATIONS,
                                        route_matrix=matrix) == []
     assert matrix.calls == []
@@ -179,7 +227,7 @@ def test_missing_limit_for_that_end_returns_nothing():
 
 def test_nothing_in_range_skips_google():
     matrix = FakeMatrix()
-    assert find_origin_candidates(ORIGIN, time_limits(initial=60),
+    assert search_origin_candidates(ORIGIN, time_limits(initial=60),
                                   stations=[MILTON],
                                   route_matrix=matrix) == []
     assert matrix.calls == []
@@ -187,14 +235,14 @@ def test_nothing_in_range_skips_google():
 
 def test_unreachable_station_is_dropped():
     matrix = FakeMatrix(unreachable={"GO:KI"})
-    assert find_origin_candidates(ORIGIN, time_limits(initial=30 * 60),
+    assert search_origin_candidates(ORIGIN, time_limits(initial=30 * 60),
                                   stations=[KITCHENER],
                                   route_matrix=matrix) == []
 
 
 def test_drop_off_does_not_require_parking():
     near_union = Location(latitude=43.64, longitude=-79.39)
-    drop_off = find_origin_candidates(
+    drop_off = search_origin_candidates(
         near_union, time_limits(initial=10 * 60, parking=False),
         stations=STATIONS, route_matrix=FakeMatrix())
 
@@ -204,7 +252,7 @@ def test_drop_off_does_not_require_parking():
 
 
 def test_parking_only_applies_at_origin_end():
-    result = find_destination_candidates(
+    result = search_destination_candidates(
         DESTINATION, time_limits(final=10 * 60), stations=STATIONS,
         route_matrix=FakeMatrix())
 
@@ -232,30 +280,30 @@ def fake_routes(*routes):
 
 
 def test_resolve_no_limit_uses_fastest_direct_drive_time():
-    constraints = resolve_no_limit(
+    constraints = resolve_limits(
         time_limits(initial=NO_LIMIT, final=600), ORIGIN, DESTINATION,
         routes=fake_routes(Route(duration_seconds=4000),
                            Route(duration_seconds=3600)))
 
-    assert constraints.driving.maxInitialSeconds == 3600
-    assert constraints.driving.maxFinalSeconds == 600
+    assert constraints.driving.initialLimit == 3600
+    assert constraints.driving.finalLimit == 600
 
 
 def test_resolve_no_limit_uses_direct_drive_distance():
-    constraints = resolve_no_limit(
+    constraints = resolve_limits(
         distance_limits(final=NO_LIMIT), ORIGIN, DESTINATION,
         routes=fake_routes(Route(duration_seconds=3600,
                                  distance_meters=110_000)))
 
-    assert constraints.driving.maxFinalKm == 110
+    assert constraints.driving.finalLimit == 110
 
 
 def test_resolve_no_limit_without_road_route_uses_straight_line():
-    constraints = resolve_no_limit(
+    constraints = resolve_limits(
         distance_limits(initial=NO_LIMIT), ORIGIN, DESTINATION,
         routes=fake_routes())
 
-    assert constraints.driving.maxInitialKm == pytest.approx(
+    assert constraints.driving.initialLimit == pytest.approx(
         straight_line_km(ORIGIN, DESTINATION))
 
 
@@ -265,13 +313,13 @@ def test_resolve_no_limit_skips_google_without_no_limit():
     def routes(**_):
         raise AssertionError("should not call Google")
 
-    assert resolve_no_limit(
+    assert resolve_limits(
         constraints, ORIGIN, DESTINATION, routes=routes) is constraints
 
 
 def test_unresolved_no_limit_raises():
     with pytest.raises(ValueError):
-        find_origin_candidates(
+        search_origin_candidates(
             ORIGIN, time_limits(initial=NO_LIMIT), stations=STATIONS,
             route_matrix=FakeMatrix())
 
@@ -334,7 +382,7 @@ def test_real_catalogue_loads():
 def test_parking_filter_runs_before_google():
     matrix = FakeMatrix()
     near_union = Location(latitude=43.64, longitude=-79.39)
-    result = find_origin_candidates(
+    result = search_origin_candidates(
         near_union, time_limits(initial=10 * 60), stations=STATIONS,
         route_matrix=matrix)
 
@@ -345,7 +393,7 @@ def test_parking_filter_runs_before_google():
 
 def test_unknown_parking_is_kept():
     unknown = station("GO:KI", 43.4557, -80.4931, parking="unknown")
-    result = find_origin_candidates(
+    result = search_origin_candidates(
         ORIGIN, time_limits(initial=30 * 60), stations=[unknown],
         route_matrix=FakeMatrix())
 
@@ -353,7 +401,7 @@ def test_unknown_parking_is_kept():
 
 
 def test_parking_location_is_station_when_parking_required():
-    [candidate] = find_origin_candidates(
+    [candidate] = search_origin_candidates(
         ORIGIN, time_limits(initial=30 * 60), stations=[KITCHENER],
         route_matrix=FakeMatrix())
 
@@ -367,13 +415,13 @@ def test_parking_location_is_station_when_parking_required():
 ])
 def test_zero_limit_means_no_driving(constraints):
     matrix = FakeMatrix()
-    assert find_origin_candidates(ORIGIN, constraints, stations=STATIONS,
+    assert search_origin_candidates(ORIGIN, constraints, stations=STATIONS,
                                   route_matrix=matrix) == []
     assert matrix.calls == []
 
 
 def test_error_station_is_dropped():
-    result = find_origin_candidates(
+    result = search_origin_candidates(
         ORIGIN, time_limits(initial=30 * 60), stations=[KITCHENER, GUELPH],
         route_matrix=FakeMatrix(errors={"GO:GL"}))
 
@@ -382,13 +430,13 @@ def test_error_station_is_dropped():
 
 def test_all_errors_raises():
     with pytest.raises(GoogleRoutesError):
-        find_origin_candidates(
+        search_origin_candidates(
             ORIGIN, time_limits(initial=30 * 60),
             stations=[KITCHENER, GUELPH],
             route_matrix=FakeMatrix(errors={"GO:KI", "GO:GL"}))
 
 
 def test_all_no_route_returns_empty():
-    assert find_origin_candidates(
+    assert search_origin_candidates(
         ORIGIN, time_limits(initial=30 * 60), stations=[KITCHENER, GUELPH],
         route_matrix=FakeMatrix(unreachable={"GO:KI", "GO:GL"})) == []

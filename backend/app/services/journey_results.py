@@ -8,7 +8,6 @@ from app.models.planning import TravelConstraints
 from app.models.routing import TravelMode
 from app.services.constraint_filter import checkConstraints
 from app.services.journey_ranking import rank_journeys
-from app.services.scenario_generator import eligible_movement_modes
 
 
 @dataclass
@@ -94,8 +93,8 @@ def process_journey_results(
     metrics: RequestMetrics,
 ) -> JourneyResults:
     """Filter completed journeys, consolidate access variants, then rank them."""
-    initial_modes = eligible_movement_modes(constraints, initial=True)
-    final_modes = eligible_movement_modes(constraints, initial=False)
+    initial_modes = constraints.access_modes
+    final_modes = constraints.egress_modes
     kept: list[Journey] = []
     group_slots: dict[tuple, tuple[int, tuple[int, ...]]] = {}
     constraint_rejected_count = 0

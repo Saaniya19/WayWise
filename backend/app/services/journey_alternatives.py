@@ -1,8 +1,6 @@
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Literal
 
 from pydantic import ValidationError
 
@@ -18,13 +16,21 @@ from app.models.journey import Journey, JourneySegment
 from app.models.routing import Coordinates, Route, RouteResult, TravelMode
 from app.services.google_routes_client import GoogleRoutesError
 from app.services.journey_composer import (
-    compose_access_segments,
-    compose_transit_segments,
-    compose_post_transit_segments,
+    build_egress_segments,
     compose_multimodal_journey,
-    compose_direct_journey,
+    build_access_segments,
+    requires_walking_connector,
+    build_access_connector,
 )
-
+from app.models.diagnostics import (
+    ScenarioLeg,
+    LegDiagnostics,
+    ScenarioDiagnostics,
+    record_rejection
+)
+from app.services.transit_composer import (
+    build_segments_from_transit_route,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,35 +39,6 @@ RouteLookup = Callable[
     [Coordinates, Coordinates, TravelMode, datetime | None],
     Awaitable[RouteResult | None],
 ]
-
-ScenarioLeg = Literal["access", "connector", "transit", "egress"]
-
-
-@dataclass
-class LegDiagnostics:
-    leg: ScenarioLeg
-    mode: TravelMode
-    departureTime: datetime | None
-    outcome: str = "started"
-    normalizedAlternatives: int | None = None
-    normalizationWarnings: int = 0
-    evaluatedAlternatives: int = 0
-    acceptedAlternatives: int = 0
-    rejectionReasons: list[str] = field(default_factory=list)
-
-    def record(self, accepted: bool, reasons: list[str] | None) -> None:
-        self.evaluatedAlternatives += 1
-        if accepted:
-            self.acceptedAlternatives += 1
-        else:
-            self.rejectionReasons.extend(reasons or ["Alternative could not be composed."])
-
-
-@dataclass
-class ScenarioDiagnostics:
-    lookups: list[LegDiagnostics] = field(default_factory=list)
-    assemblyRejections: list[str] = field(default_factory=list)
-
 
 async def _fetch_leg(
     fetch_routes: RouteLookup,
@@ -133,8 +110,7 @@ async def enumerate_access_alternatives(
     for route in routes:
         access_rejections = [] if access_trace is not None else None
 
-        # First attempt access without a walking connector.
-        segments = compose_access_segments(
+        segments = build_access_segments(
             origin=origin,
             transit_start=transit_start,
             start_time=departure_time,
@@ -145,66 +121,85 @@ async def enumerate_access_alternatives(
             rejections=access_rejections,
         )
 
-        if segments is not None:
+        # Invalid access route.
+        if segments is None:
+            if access_trace is not None:
+                access_trace.record(False, access_rejections)
+            continue
+
+        # Determine whether driving access needs a walking connector.
+        needs_connector = (
+            mode == TravelMode.DRIVE
+            and requires_walking_connector(
+                access_target,
+                segments[-1].endLocation,
+                transit_start,
+            )
+        )
+
+        # Access is already complete.
+        if not needs_connector:
             if access_trace is not None:
                 access_trace.record(True, None)
             yield segments
             continue
 
-        # Only driving access with parking supports
-        # a separate walking connector.
-        if mode != TravelMode.DRIVE or not requires_parking:
+        # Walking connectors are only supported for parking.
+        if not requires_parking:
+            record_rejection(
+                "Rejecting drive access: walking connector required",
+                access_rejections,
+            )
+
             if access_trace is not None:
                 access_trace.record(False, access_rejections)
+
             continue
 
-        # Validate the driving route before requesting
-        # a walking connector.
-        drive_journey = compose_direct_journey(
-            origin=origin,
-            destination=access_target,
-            departure_time=departure_time,
-            mode=TravelMode.DRIVE,
-            route=route,
-            rejections=access_rejections,
-        )
-
-        if drive_journey is None:
-            if access_trace is not None:
-                access_trace.record(False, access_rejections)
-            continue
-
+        # Retrieve walking connectors from the existing parking endpoint.
         connectors, connector_trace = await _fetch_leg(
-            fetch_routes, drive_journey.segments[-1].endLocation, transit_start,
-            TravelMode.WALK, None, leg="connector",
-            limit=MAX_CONNECTOR_ROUTE_ALTERNATIVES, diagnostics=diagnostics,
+            fetch_routes,
+            segments[-1].endLocation,
+            transit_start,
+            TravelMode.WALK,
+            None,
+            leg="connector",
+            limit=MAX_CONNECTOR_ROUTE_ALTERNATIVES,
+            diagnostics=diagnostics,
         )
 
         connected = False
+
         for connector in connectors:
-            connector_rejections = [] if connector_trace is not None else None
-            segments = compose_access_segments(
-                origin=origin,
+            connector_rejections = (
+                [] if connector_trace is not None else None
+            )
+
+            completed_segments = build_access_connector(
+                access_segments=segments,
                 transit_start=transit_start,
-                start_time=departure_time,
-                mode=mode,
-                route=route,
-                requires_parking=requires_parking,
-                parking_location=parking_location,
                 connector_route=connector,
                 rejections=connector_rejections,
             )
 
             if connector_trace is not None:
-                connector_trace.record(segments is not None, connector_rejections)
-            if segments is not None:
+                connector_trace.record(
+                    completed_segments is not None,
+                    connector_rejections,
+                )
+
+            if completed_segments is not None:
                 if not connected and access_trace is not None:
                     access_trace.record(True, None)
+
                 connected = True
-                yield segments
+                yield completed_segments
 
         if not connected and access_trace is not None:
-            access_trace.record(False, access_rejections)
+            access_trace.record(
+                False,
+                ["Required walking connector could not be constructed."],
+            )
                 
 
 async def enumerate_transit_alternatives(
@@ -228,7 +223,7 @@ async def enumerate_transit_alternatives(
             break
         rejections = [] if trace is not None else None
         try:
-            segments = compose_transit_segments(
+            segments = build_segments_from_transit_route(
                 route=route,
                 boarding_location=origin,
                 destination=destination,
@@ -272,7 +267,7 @@ async def enumerate_egress_alternatives(
 
     for route in routes:
         rejections = [] if trace is not None else None
-        segments = compose_post_transit_segments(
+        segments = build_egress_segments(
             origin=origin,
             destination=destination,
             start_time=departure_time,
@@ -308,8 +303,8 @@ async def compose_journey_alternatives(
     diagnostics: ScenarioDiagnostics | None = None,
 ) -> list[Journey]:
     """Explore a single transit scenario in access, transit, then egress order."""
-    if max_journeys < 0:
-        raise ValueError("max_journeys must be non-negative")
+    if max_journeys <= 0:
+        raise ValueError("max_journeys must be positive")
 
     if departure_time.utcoffset() is None:
         raise ValueError(
@@ -345,8 +340,6 @@ async def compose_journey_alternatives(
     ).replace(microsecond=0)
 
     journeys: list[Journey] = []
-    if max_journeys == 0:
-        return journeys
 
     # 1. Generate access alternatives.
     if access_mode is None or boarding_location is None:

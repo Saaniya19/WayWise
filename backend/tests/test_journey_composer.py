@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+import asyncio
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -13,21 +14,31 @@ from app.models.routing import (
     TransitDetails,
     TransitStop,
 )
+from app.config import GOOGLE_SNAPPING_TOLERANCE_METERS
 from app.services.journey_composer import (
     build_journey,
-    compose_access_segments,
     compose_direct_journey,
-    compose_journey,
     compose_multimodal_journey,
-    compose_post_transit_segments,
-    compose_transit_segments,
-    make_route_segment,
-    make_segment,
-    validate_continuity,
+    build_access_segments,
+    build_access_connector,
+    requires_walking_connector,
+    build_egress_segments,
 )
 
+from app.services.segment_builder import (
+    create_segment,
+    build_movement_segment,
+    segments_are_continuous,
+)
+
+from app.services.transit_composer import (
+    build_segments_from_transit_route,
+)
+from app.services.journey_alternatives import compose_journey_alternatives
+
+from app.utils.geometry import merge_polylines
+
 import polyline
-from app.services.journey_composer import merge_polylines
 
 
 DEPARTURE_TIME = datetime(
@@ -68,6 +79,68 @@ def time_at(minutes):
     return DEPARTURE_TIME + timedelta(minutes=minutes)
 
 
+
+def build_selected_access(
+    *, origin, transit_start, start_time, mode, route,
+    requires_parking=True, parking_location=None, connector_route=None,
+):
+    """Build a selected access leg using the separate production builders."""
+    segments = build_access_segments(
+        origin=origin,
+        transit_start=transit_start,
+        start_time=start_time,
+        mode=mode,
+        route=route,
+        requires_parking=requires_parking,
+        parking_location=parking_location,
+    )
+    if segments is None:
+        return None
+    if connector_route is not None:
+        return build_access_connector(
+            access_segments=segments,
+            transit_start=transit_start,
+            connector_route=connector_route,
+        )
+    if mode == TravelMode.DRIVE and requires_walking_connector(
+        parking_location if parking_location is not None else transit_start,
+        segments[-1].endLocation,
+        transit_start,
+    ):
+        return None
+    return segments
+
+
+def run_composer(driving_routes, walking_routes, transit_routes, *, parking_location=PARKING):
+    """Exercise the async production explorer with deterministic route results."""
+    routes_by_mode = {
+        TravelMode.DRIVE: driving_routes,
+        TravelMode.WALK: walking_routes,
+        TravelMode.TRANSIT: transit_routes,
+    }
+    lookup = Mock(side_effect=lambda **kwargs: RouteResult(
+        routes=routes_by_mode[kwargs["mode"]]
+    ))
+
+    async def fetch_routes(origin, destination, mode, departure_time):
+        return lookup(
+            origin=origin, destination=destination,
+            mode=mode, departure_time=departure_time,
+        )
+
+    journeys = asyncio.run(compose_journey_alternatives(
+        origin=ORIGIN,
+        destination=DESTINATION,
+        departure_time=DEPARTURE_TIME,
+        fetch_routes=fetch_routes,
+        boarding_location=BOARDING,
+        access_mode=TravelMode.DRIVE,
+        requires_parking=True,
+        parking_location=parking_location,
+    ))
+    return (journeys[0] if journeys else None), lookup
+
+
 @pytest.mark.parametrize(
     ("time_offset_seconds", "latitude_offset", "expected"),
     [
@@ -80,8 +153,8 @@ def time_at(minutes):
         (0, 0.00023, False),  # About 25.6 m.
     ],
 )
-def test_validate_continuity(time_offset_seconds, latitude_offset, expected):
-    first = make_segment("DRIVE", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
+def test_segments_are_continuous(time_offset_seconds, latitude_offset, expected):
+    first = create_segment("DRIVE", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
     snapped_start = Location(
         latitude=BOARDING.latitude + latitude_offset,
         longitude=BOARDING.longitude,
@@ -92,22 +165,22 @@ def test_validate_continuity(time_offset_seconds, latitude_offset, expected):
         duration_seconds=60,
         distance_meters=100,
     )
-    second = make_route_segment(
-        route,
-        "WALK",
-        BOARDING,
-        DESTINATION,
-        first.endTime + timedelta(seconds=time_offset_seconds),
+    second = build_movement_segment(
+        route=route,
+        mode=TravelMode.WALK,
+        origin=BOARDING,
+        destination=DESTINATION,
+        start_time=first.endTime + timedelta(seconds=time_offset_seconds),
     )
 
-    assert second is not None  # The route start is within the 100 m snapping tolerance.
-    assert validate_continuity([first, second]) is expected
+    assert second is not None  # The route start is within the configured snapping tolerance.
+    assert segments_are_continuous([first, second]) is expected
 
 
 def test_build_journey_merges_walks_without_mutating_inputs():
     segments = [
-        make_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60, 80),
-        make_segment(
+        create_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60, 80),
+        create_segment(
             "WALK", BOARDING, DESTINATION, DEPARTURE_TIME + timedelta(seconds=60), 90, 100
         ),
     ]
@@ -132,14 +205,14 @@ def test_build_journey_merges_walks_without_mutating_inputs():
 @pytest.mark.parametrize("malformed_index", [0, 1])
 def test_build_journey_omits_malformed_merged_geometry(malformed_index):
     segments = [
-        make_segment(
+        create_segment(
             "WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60, 80,
             encoded_polyline=polyline.encode([
                 (ORIGIN.latitude, ORIGIN.longitude),
                 (BOARDING.latitude, BOARDING.longitude),
             ]),
         ),
-        make_segment(
+        create_segment(
             "WALK", BOARDING, DESTINATION, DEPARTURE_TIME + timedelta(seconds=60), 90, 100,
             encoded_polyline=polyline.encode([
                 (BOARDING.latitude, BOARDING.longitude),
@@ -161,11 +234,11 @@ def test_build_journey_omits_malformed_merged_geometry(malformed_index):
 
 
 def test_build_journey_rejects_disconnected_walks():
-    first = make_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
+    first = create_segment("WALK", ORIGIN, BOARDING, DEPARTURE_TIME, 60)
     disconnected_start = BOARDING.model_copy(
         update={"latitude": BOARDING.latitude + 0.0003}
     )
-    second = make_segment(
+    second = create_segment(
         "WALK", disconnected_start, DESTINATION, first.endTime, 90
     )
 
@@ -206,7 +279,7 @@ def test_compose_direct_journey(direct_route, mode, kind, journey_type):
     direct_route.legs = [Leg(segments=[Segment(mode=mode)])]
     original_route = direct_route.model_dump()
 
-    with patch("app.services.journey_composer.get_routes") as get_routes:
+    with patch("app.services.google_routes_client.get_routes") as get_routes:
         journey = compose_direct_journey(
             origin=ORIGIN,
             destination=DESTINATION,
@@ -288,8 +361,8 @@ def test_compose_access_segments_uses_actual_route_end(
         latitude=BOARDING.latitude + end_offset,
         longitude=BOARDING.longitude,
     )
-    with patch("app.services.journey_composer.get_routes") as get_routes:
-        segments = compose_access_segments(
+    with patch("app.services.google_routes_client.get_routes") as get_routes:
+        segments = build_access_segments(
             origin=ORIGIN,
             transit_start=BOARDING,
             start_time=DEPARTURE_TIME,
@@ -323,7 +396,7 @@ def test_drive_access_activity_uses_actual_endpoint(
         latitude=BOARDING.latitude + 0.00005,
         longitude=BOARDING.longitude,
     )
-    segments = compose_access_segments(
+    segments = build_access_segments(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
@@ -346,8 +419,8 @@ def test_drive_access_activity_uses_actual_endpoint(
 
 
 def test_drive_access_uses_configured_parking_duration(direct_route, monkeypatch):
-    monkeypatch.setattr("app.services.journey_composer.PARKING_DURATION_SECONDS", 45)
-    segments = compose_access_segments(
+    monkeypatch.setattr("app.services.segment_builder.PARKING_DURATION_SECONDS", 45)
+    segments = build_access_segments(
         origin=ORIGIN,
         transit_start=DESTINATION,
         start_time=DEPARTURE_TIME,
@@ -373,7 +446,7 @@ def test_drive_access_parking_connector(
     walking_route.end_location = BOARDING.model_copy(
         update={"latitude": BOARDING.latitude + end_offset}
     )
-    segments = compose_access_segments(
+    segments = build_selected_access(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
@@ -415,7 +488,7 @@ def test_drive_access_without_connector(
     driving_route.end_location = BOARDING.model_copy(
         update={"latitude": BOARDING.latitude + actual_offset}
     )
-    segments = compose_access_segments(
+    segments = build_access_segments(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
@@ -423,10 +496,13 @@ def test_drive_access_without_connector(
         route=driving_route,
         parking_location=parking_location,
     )
-    if not expected:
-        assert segments is None
-        return
     assert segments is not None
+    needs_connector = requires_walking_connector(
+        parking_location if parking_location is not None else BOARDING,
+        segments[-1].endLocation,
+        BOARDING,
+    )
+    assert needs_connector is not expected
     assert [segment.kind for segment in segments] == ["DRIVE", "PARK"]
     assert segments[-1].endLocation == driving_route.end_location
 
@@ -440,7 +516,7 @@ def test_drive_access_same_coordinates(direct_route, include_connector):
         duration_seconds=60,
         distance_meters=50,
     )
-    segments = compose_access_segments(
+    segments = build_selected_access(
         origin=ORIGIN,
         transit_start=DESTINATION,
         start_time=DEPARTURE_TIME,
@@ -489,7 +565,7 @@ def test_zero_length_connector_requires_confirmed_snap_near_parking(
         start_location=start, end_location=end,
         duration_seconds=0, distance_meters=distance,
     )
-    segments = compose_access_segments(
+    segments = build_selected_access(
         origin=ORIGIN, transit_start=station, start_time=DEPARTURE_TIME,
         mode=TravelMode.DRIVE, route=driving_route,
         parking_location=parking, connector_route=walking_route,
@@ -507,7 +583,7 @@ def test_zero_length_connector_requires_confirmed_snap_near_parking(
 
 
 def test_compose_access_segments_rejects_route_to_wrong_station(direct_route):
-    assert compose_access_segments(
+    assert build_access_segments(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
@@ -521,7 +597,7 @@ def test_compose_access_segments_rejects_route_to_wrong_station(direct_route):
     [(TravelMode.WALK, "WALK"), (TravelMode.DRIVE, "DRIVE"), (TravelMode.BICYCLE, "BIKE")],
 )
 def test_post_transit_segments_start_after_trailing_walk(transit_route, mode, kind):
-    transit = compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40))
+    transit = build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, time_at(40))
     assert transit is not None
     assert transit[-1].kind == "WALK"
     route = Route(
@@ -531,7 +607,7 @@ def test_post_transit_segments_start_after_trailing_walk(transit_route, mode, ki
         distance_meters=500,
     )
 
-    segments = compose_post_transit_segments(
+    segments = build_egress_segments(
         origin=transit[-1].endLocation,
         destination=ORIGIN,
         start_time=transit[-1].endTime,
@@ -551,17 +627,17 @@ def test_post_transit_segments_start_after_trailing_walk(transit_route, mode, ki
 def test_compose_multimodal_journey_reuses_selected_portions(
     driving_route, walking_route, transit_route
 ):
-    access = compose_access_segments(
+    access = build_selected_access(
         origin=ORIGIN, transit_start=BOARDING, start_time=DEPARTURE_TIME,
         mode=TravelMode.DRIVE, route=driving_route,
         parking_location=PARKING, connector_route=walking_route,
     )
     assert access is not None
-    transit = compose_transit_segments(
+    transit = build_segments_from_transit_route(
         transit_route, access[-1].endLocation, DESTINATION, access[-1].endTime
     )
     assert transit is not None
-    final = compose_post_transit_segments(
+    final = build_egress_segments(
         origin=transit[-1].endLocation, destination=ORIGIN,
         start_time=transit[-1].endTime, mode=TravelMode.BICYCLE,
         route=Route(
@@ -573,7 +649,7 @@ def test_compose_multimodal_journey_reuses_selected_portions(
     supplied = [access, transit, final]
     before = [[segment.model_dump() for segment in portion] for portion in supplied]
 
-    with patch("app.services.journey_composer.get_routes") as get_routes:
+    with patch("app.services.google_routes_client.get_routes") as get_routes:
         for _ in range(2):
             journey = compose_multimodal_journey(
                 origin=ORIGIN, destination=ORIGIN, departure_time=DEPARTURE_TIME,
@@ -593,7 +669,7 @@ def test_compose_multimodal_journey_reuses_selected_portions(
 
 
 def test_compose_multimodal_journey_without_optional_portions(transit_route):
-    transit = compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(45))
+    transit = build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, time_at(45))
     assert transit is not None
     ride = transit[0]
 
@@ -609,7 +685,7 @@ def test_compose_multimodal_journey_without_optional_portions(transit_route):
 
 
 def test_compose_multimodal_journey_revalidates_copied_wait(transit_route):
-    transit = compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40))
+    transit = build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, time_at(40))
     assert transit is not None
     wait, ride, walk = transit
     assert wait.kind == "WAIT"
@@ -627,7 +703,7 @@ def test_compose_multimodal_journey_revalidates_copied_wait(transit_route):
     "problem", ["missing_ride", "drive_between_rides", "disconnected_final", "wrong_destination"]
 )
 def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, problem):
-    transit = compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(45))
+    transit = build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, time_at(45))
     assert transit is not None
     ride, walk = transit
     destination = DESTINATION
@@ -635,7 +711,7 @@ def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, prob
     if problem == "missing_ride":
         transit = [walk]
     elif problem == "drive_between_rides":
-        drive = make_segment("DRIVE", ALIGHTING, ALIGHTING, ride.endTime, 60)
+        drive = create_segment("DRIVE", ALIGHTING, ALIGHTING, ride.endTime, 60)
         next_ride = ride.model_copy(update={
             "id": "second-ride",
             "startTime": drive.endTime,
@@ -644,7 +720,7 @@ def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, prob
         transit = [ride, drive, next_ride]
         destination = ALIGHTING
     elif problem == "disconnected_final":
-        final = [make_segment("BIKE", BOARDING, DESTINATION, walk.endTime, 60)]
+        final = [create_segment("BIKE", BOARDING, DESTINATION, walk.endTime, 60)]
     else:
         destination = ORIGIN
 
@@ -654,24 +730,21 @@ def test_compose_multimodal_journey_rejects_invalid_portions(transit_route, prob
     ) is None
 
 
-def test_transit_rejects_actual_end_outside_snapping_tolerance(
-    transit_route, monkeypatch
-):
-    monkeypatch.setattr(
-        "app.services.journey_composer.GOOGLE_SNAPPING_TOLERANCE_METERS",
-        100,
-    )
-
+def test_transit_rejects_actual_end_outside_snapping_tolerance(transit_route):
+    # Route endpoint is inside the snapping tolerance, but the actual final
+    # walking endpoint is just outside it (while still close to the route end).
+    threshold = GOOGLE_SNAPPING_TOLERANCE_METERS / 111_195
     transit_route.end_location = DESTINATION.model_copy(
-        update={"latitude": DESTINATION.latitude + 0.00085}
+        update={"latitude": DESTINATION.latitude + threshold - 0.00005}
     )
     transit_route.legs[0].segments[-1].end_location = DESTINATION.model_copy(
-        update={"latitude": DESTINATION.latitude + 0.00092}
+        update={"latitude": DESTINATION.latitude + threshold + 0.00005}
     )
 
-    assert compose_transit_segments(
+    assert build_segments_from_transit_route(
         transit_route, BOARDING, DESTINATION, time_at(40)
     ) is None
+
 
 @pytest.mark.parametrize("invalid_field", ["walk_distance", "ride_distance", "stop_count"])
 def test_transit_rejects_negative_step_data(transit_route, invalid_field):
@@ -683,14 +756,14 @@ def test_transit_rejects_negative_step_data(transit_route, invalid_field):
     else:
         ride.transit_details.stop_count = -1
 
-    assert compose_transit_segments(transit_route, BOARDING, DESTINATION, time_at(40)) is None
+    assert build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, time_at(40)) is None
 
 
 def test_transit_normalizes_ready_time_for_exact_boarding(transit_route):
     ready_time = time_at(45).astimezone(timezone(timedelta(hours=-5))).replace(
         microsecond=500_000
     )
-    segments = compose_transit_segments(transit_route, BOARDING, DESTINATION, ready_time)
+    segments = build_segments_from_transit_route(transit_route, BOARDING, DESTINATION, ready_time)
 
     assert segments is not None
     assert [segment.kind for segment in segments] == ["TRANSIT", "WALK"]
@@ -700,7 +773,7 @@ def test_transit_normalizes_ready_time_for_exact_boarding(transit_route):
 
 def test_transit_rejects_naive_ready_time(transit_route):
     with pytest.raises(ValueError, match="start_time must be timezone-aware"):
-        compose_transit_segments(
+        build_segments_from_transit_route(
             transit_route, BOARDING, DESTINATION, time_at(40).replace(tzinfo=None)
         )
 
@@ -709,7 +782,7 @@ def test_post_transit_segments_reject_start_gap_within_snapping_tolerance(direct
     direct_route.start_location = ORIGIN.model_copy(
         update={"latitude": ORIGIN.latitude + 0.0003}
     )
-    assert compose_post_transit_segments(
+    assert build_egress_segments(
         origin=ORIGIN,
         destination=DESTINATION,
         start_time=DEPARTURE_TIME,
@@ -720,7 +793,7 @@ def test_post_transit_segments_reject_start_gap_within_snapping_tolerance(direct
 
 def test_post_transit_segments_reject_transit_mode(direct_route):
     with pytest.raises(ValueError, match="Unsupported post-transit mode"):
-        compose_post_transit_segments(
+        build_egress_segments(
             origin=ORIGIN,
             destination=DESTINATION,
             start_time=DEPARTURE_TIME,
@@ -731,7 +804,7 @@ def test_post_transit_segments_reject_transit_mode(direct_route):
 
 def test_compose_access_segments_rejects_transit_mode(direct_route):
     with pytest.raises(ValueError, match="Unsupported access mode"):
-        compose_access_segments(
+        build_access_segments(
             origin=ORIGIN,
             transit_start=DESTINATION,
             start_time=DEPARTURE_TIME,
@@ -806,49 +879,10 @@ def transit_route():
             )
         ],
     )
-    
 
-def run_composer(
-    driving_routes,
-    walking_routes,
-    transit_routes,
-    departure_time=DEPARTURE_TIME,
-    *,
-    parking_location=PARKING,
-):
-    with patch(
-        "app.services.journey_composer.get_routes"
-    ) as mock_get_routes:
-
-        responses = {
-            TravelMode.DRIVE: RouteResult(
-                routes=driving_routes
-            ),
-            TravelMode.WALK: RouteResult(
-                routes=walking_routes
-            ),
-            TravelMode.TRANSIT: RouteResult(
-                routes=transit_routes
-            ),
-        }
-
-        def mock_routes(*args, **kwargs):
-            return responses[kwargs["mode"]]
-
-        mock_get_routes.side_effect = mock_routes
-
-        journey = compose_journey(
-            origin=ORIGIN,
-            destination=DESTINATION,
-            parking_location=parking_location,
-            boarding_location=BOARDING,
-            departure_time=departure_time,
-        )
-
-        return journey, mock_get_routes
 
 def compose_selected_drive_journey(driving_route, walking_route, transit_route):
-    access = compose_access_segments(
+    access = build_selected_access(
         origin=ORIGIN,
         transit_start=BOARDING,
         start_time=DEPARTURE_TIME,
@@ -860,7 +894,7 @@ def compose_selected_drive_journey(driving_route, walking_route, transit_route):
     if access is None:
         return None
 
-    transit = compose_transit_segments(
+    transit = build_segments_from_transit_route(
         transit_route, access[-1].endLocation, DESTINATION, access[-1].endTime
     )
     if transit is None:
@@ -953,7 +987,7 @@ def test_transit_details_propagation(
     assert details.stopCount == 8
     assert details.timingBasis == "SCHEDULED"
 
-    
+
 def test_parking_duration(
     driving_route,
     walking_route,
@@ -1008,10 +1042,10 @@ def test_merge_polylines():
         (43.452, -80.482),
     ]
 
-    result = merge_polylines(
+    result = merge_polylines([
         polyline.encode(first_points),
         polyline.encode(second_points),
-    )
+    ])
 
     assert result is not None
     assert polyline.decode(result) == [
@@ -1024,9 +1058,9 @@ def test_merge_polylines():
 def test_merge_polylines_missing_geometry():
     encoded = polyline.encode([(43.450, -80.480)])
 
-    assert merge_polylines(None, encoded) is None
-    assert merge_polylines(encoded, None) is None
-    assert merge_polylines(None, None) is None
+    assert merge_polylines([None, encoded]) is None
+    assert merge_polylines([encoded, None]) is None
+    assert merge_polylines([None, None]) is None
 
 
 def test_chronological_consistency(
@@ -1093,7 +1127,7 @@ def test_transit_request_departure_time(
 
     assert transit_call.kwargs["origin"] == BOARDING
     assert transit_call.kwargs["destination"] == DESTINATION
-    
+
 
 @pytest.mark.parametrize(
     "train_departure, expected_feasible",
@@ -1200,7 +1234,7 @@ def test_intermediate_connection(
 
     else:
         assert journey is None
-        
+
 
 @pytest.mark.parametrize(
     "unavailable_mode",
@@ -1228,7 +1262,7 @@ def test_no_available_route(
     )
 
     assert journey is None
-    
+
 
 @pytest.mark.parametrize(
     "missing_field",
@@ -1282,7 +1316,7 @@ def test_missing_transit_data(
     )
 
     assert journey is None
-    
+
 
 def test_disconnected_driving_route(
     driving_route,
@@ -1318,7 +1352,7 @@ def test_disconnected_transit_route(
     )
 
     assert journey is None
-    
+
 
 def test_merge_consecutive_walking_segments(
     driving_route,
@@ -1364,7 +1398,7 @@ def test_merge_consecutive_walking_segments(
         )
 
     assert journey.totalDurationSeconds == 5100
-    
+
 
 def test_alternative_transit_route(
     driving_route,
@@ -1396,6 +1430,6 @@ def test_alternative_transit_route(
     )
 
     assert transit.startTime == time_at(45)
-    
+
 
 
