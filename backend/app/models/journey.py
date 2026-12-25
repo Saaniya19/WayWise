@@ -6,6 +6,8 @@ from datetime import datetime
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.common import Location
+from app.config import SEGMENT_CONTINUITY_TOLERANCE_METERS
+from app.utils.geometry import locations_within_tolerance
 
 SegmentKind = Literal[
     "DRIVE",
@@ -193,6 +195,7 @@ class Journey(BaseModel):
             )
 
         # Segments must be continuous and chronologically ordered.
+        # Adjacent segments must connect in time and location.
         for previousSegment, currentSegment in zip(
             self.segments,
             self.segments[1:]
@@ -201,11 +204,21 @@ class Journey(BaseModel):
                 raise ValueError(
                     "Adjacent segments must connect in time"
                 )
+
+            if not locations_within_tolerance(
+                previousSegment.endLocation,
+                currentSegment.startLocation,
+                SEGMENT_CONTINUITY_TOLERANCE_METERS,
+            ):
+                raise ValueError(
+                    "Adjacent segments must connect geographically"
+                )
+
             if previousSegment.kind == "WALK" and currentSegment.kind == "WALK":
                 raise ValueError(
                     "Consecutive WALK segments must be merged"
                 )
-
+            
         # Segment identifiers must be unique within a journey.
         segmentIds = [segment.id for segment in self.segments]
 

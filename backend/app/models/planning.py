@@ -1,73 +1,62 @@
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Literal
+from dataclasses import dataclass
+import math
 
 from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
 
 from app.models.common import Location
 from app.models.journey import Journey
-
+from app.models.routing import TravelMode
 
 # NO_LIMIT ("120+" in the app): replaced by the direct drive to the destination.
 NO_LIMIT = "NO_LIMIT"
 NoLimit = Literal["NO_LIMIT"]
-
-Kilometres = Annotated[float, Field(ge=0, allow_inf_nan=False)]
-Seconds = Annotated[int, Field(ge=0, strict=True)]
-
 
 class AccessConstraint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     limitType: Literal["TIME", "DISTANCE"]
 
-    # Distance limits in kilometres
-    maxInitialKm: Kilometres | NoLimit | None = None
-    maxFinalKm: Kilometres | NoLimit | None = None
+    # Seconds for TIME, kilometres for DISTANCE.
+    initialLimit: float | NoLimit | None = None
+    finalLimit: float | NoLimit | None = None
 
-    # Time limits in seconds
-    maxInitialSeconds: Seconds | NoLimit | None = None
-    maxFinalSeconds: Seconds | NoLimit | None = None
+    @property
+    def allows_initial(self) -> bool:
+        return self.initialLimit is not None
 
-    # None means no driving or biking at that end. 0 is treated as None.
-    @field_validator(
-        "maxInitialKm", "maxFinalKm", "maxInitialSeconds", "maxFinalSeconds"
-    )
+    @property
+    def allows_final(self) -> bool:
+        return self.finalLimit is not None
+
+    @field_validator("initialLimit", "finalLimit", mode="before")
     @classmethod
-    def zeroToNone(cls, value):
+    def validate_limit(cls, value, info):
+        if value is None or value == NO_LIMIT:
+            return value
+
+        if isinstance(value, bool):
+            raise ValueError("Limit must be numeric")
+
+        if not isinstance(value, (int, float)):
+            raise ValueError("Limit must be numeric")
+
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Limit must be finite and non-negative")
+
+        if info.data.get("limitType") == "TIME":
+            if not isinstance(value, int):
+                raise ValueError("Time limits must be integer seconds")
+
         return None if value == 0 else value
 
     @model_validator(mode="after")
-    def validateLimit(self):
-        distanceFields = (
-            self.maxInitialKm,
-            self.maxFinalKm,
-        )
-
-        timeFields = (
-            self.maxInitialSeconds,
-            self.maxFinalSeconds,
-        )
-
-        if self.limitType == "TIME":
-            if any(value is not None for value in distanceFields):
-                raise ValueError(
-                    "TIME constraints cannot specify distance limits"
-                )
-
-            if all(value is None for value in timeFields):
-                raise ValueError("A time limit is required")
-
-        else:
-            if any(value is not None for value in timeFields):
-                raise ValueError(
-                    "DISTANCE constraints cannot specify time limits"
-                )
-
-            if all(value is None for value in distanceFields):
-                raise ValueError("A distance limit is required")
+    def validate_enabled_movement(self):
+        if not self.allows_initial and not self.allows_final:
+            raise ValueError("At least one movement limit is required")
 
         return self
-
 
 class DrivingConstraint(AccessConstraint):
     requiresParking: bool = Field(default=True, strict=True)
@@ -89,6 +78,36 @@ class TravelConstraints(BaseModel):
     driving: DrivingConstraint | None = None
     transit: TransitConstraint | None = None
 
+    @property
+    def access_modes(self) -> tuple[TravelMode, ...]:
+        modes = [TravelMode.WALK]
+
+        if self.driving and self.driving.allows_initial:
+            modes.append(TravelMode.DRIVE)
+
+        if self.biking and self.biking.allows_initial:
+            modes.append(TravelMode.BICYCLE)
+
+        return tuple(modes)
+
+    @property
+    def egress_modes(self) -> tuple[TravelMode, ...]:
+        modes = [TravelMode.WALK]
+
+        if self.driving and self.driving.allows_final:
+            modes.append(TravelMode.DRIVE)
+
+        if self.biking and self.biking.allows_final:
+            modes.append(TravelMode.BICYCLE)
+
+        return tuple(modes)
+
+    @property
+    def direct_search_modes(self) -> tuple[TravelMode, ...]:
+        if self.transit is not None:
+            return (*self.access_modes, TravelMode.TRANSIT)
+
+        return self.access_modes
 
 
 class PlanningRequest(BaseModel):
@@ -140,3 +159,29 @@ class PlanningResponse(BaseModel):
             )
 
         return self
+
+@dataclass
+class PlanningSearchResult:
+    departure_time: datetime
+    journeys: list[Journey]
+    errors: list[PlanningError]
+
+    @property
+    def is_partial(self) -> bool:
+        return bool(self.errors)
+
+    def add_error(self, code: str, message: str) -> None:
+        error = PlanningError(
+            code=code,
+            message=message,
+            journeyId=None
+        )
+
+        if error not in self.errors:
+            self.errors.append(error)
+
+    def report_timeout(self) -> None:
+        self.add_error(
+            "PLANNING_TIMEOUT",
+            "Some searches did not finish before the planning deadline."
+        )

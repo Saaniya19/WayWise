@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from os import access
 from unittest.mock import AsyncMock
 
 import httpx
@@ -71,7 +72,7 @@ def test_preview_routes_candidates_and_builds_scenarios(monkeypatch):
         "departureTime": departure.isoformat(),
         "constraints": {
             "driving": {
-                "limitType": "TIME", "maxInitialSeconds": "NO_LIMIT", "maxFinalSeconds": 600,
+                "limitType": "TIME", "initialLimit": "NO_LIMIT", "finalLimit": 600,
             },
             "transit": {"maxTransfers": 0},
         },
@@ -97,7 +98,7 @@ def test_preview_reports_pending_bike_screening():
     response = TestClient(app).post("/plan?preview=scenarios", json={
         **PAYLOAD,
         "constraints": {
-            "biking": {"limitType": "DISTANCE", "maxFinalKm": 3},
+            "biking": {"limitType": "DISTANCE", "finalLimit": 3},
             "transit": {"maxTransfers": 0},
         },
     })
@@ -223,7 +224,7 @@ def test_journey_preview_reports_each_leg_outcome(monkeypatch, scenario_transit)
         **PAYLOAD,
         "departureTime": departure.isoformat(),
         "constraints": {
-            "driving": {"limitType": "TIME", "maxInitialSeconds": "NO_LIMIT"},
+            "driving": {"limitType": "TIME", "initialLimit": "NO_LIMIT"},
             "transit": {"maxTransfers": 0},
         },
     })
@@ -256,7 +257,7 @@ def test_journey_preview_reports_each_leg_outcome(monkeypatch, scenario_transit)
         [connector] = remaining
         assert connector["leg"] == "connector"
         assert connector["normalizedAlternatives"] == 0
-        assert "walking connector required" in access["rejectionReasons"][0]
+        assert "Required walking connector could not be constructed." in access["rejectionReasons"][0]        
         assert preview["scenarioJourneys"] == []
         return
 
@@ -378,7 +379,7 @@ def test_full_preview_runs_all_scenarios_and_reports_outcomes(monkeypatch, fail_
     response = TestClient(app).post("/plan?preview=full", json={
         **PAYLOAD,
         "constraints": {
-            "driving": {"limitType": "TIME", "maxInitialSeconds": 600},
+            "driving": {"limitType": "TIME", "initialLimit": 600},
             "transit": {"maxTransfers": 0},
         },
     })

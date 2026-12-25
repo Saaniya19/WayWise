@@ -26,26 +26,26 @@ from app.models.planning import (
 def testValidDrivingConstraint(initial, final):
     constraint = DrivingConstraint(
         limitType="DISTANCE",
-        maxInitialKm=initial,
-        maxFinalKm=final,
+        initialLimit=initial,
+        finalLimit=final,
     )
-    assert constraint.maxInitialKm == initial
-    assert constraint.maxFinalKm == final
+    assert constraint.initialLimit == initial
+    assert constraint.finalLimit == final
 
 
 def testZeroDrivingLimitBecomesNone():
     constraint = DrivingConstraint(
         limitType="TIME",
-        maxInitialSeconds=0,
-        maxFinalSeconds=600,
+        initialLimit=0,
+        finalLimit=600,
     )
-    assert constraint.maxInitialSeconds is None
-    assert constraint.maxFinalSeconds == 600
+    assert constraint.initialLimit is None
+    assert constraint.finalLimit == 600
 
 
 @pytest.mark.parametrize("limitType, field", [
-    ("TIME", "maxInitialSeconds"),
-    ("DISTANCE", "maxFinalKm"),
+    ("TIME", "initialLimit"),
+    ("DISTANCE", "finalLimit"),
 ])
 def testNoLimitAccepted(limitType, field):
     constraint = DrivingConstraint(limitType=limitType, **{field: NO_LIMIT})
@@ -54,7 +54,7 @@ def testNoLimitAccepted(limitType, field):
 
 def testAllZeroDrivingLimitsInvalid():
     with pytest.raises(ValidationError):
-        DrivingConstraint(limitType="DISTANCE", maxInitialKm=0, maxFinalKm=0)
+        DrivingConstraint(limitType="DISTANCE", initialLimit=0, finalLimit=0)
 
 
 @pytest.mark.parametrize(
@@ -94,15 +94,15 @@ def testValidTravelConstraints():
         maxWalkingSegmentMinutes=10,
         driving=DrivingConstraint(
             limitType="DISTANCE",
-            maxInitialKm=15,
-            maxFinalKm=5,
+            initialLimit=15,
+            finalLimit=5,
         ),
         transit=TransitConstraint(maxTransfers=1),
     )
 
     assert constraints.maxWalkingSegmentMinutes == 10
-    assert constraints.driving.maxInitialKm == 15
-    assert constraints.driving.maxFinalKm == 5
+    assert constraints.driving.initialLimit == 15
+    assert constraints.driving.finalLimit == 5
     assert constraints.transit.maxTransfers == 1
 
 
@@ -154,8 +154,8 @@ def testValidPlanningRequest():
             "maxWalkingSegmentMinutes": 10,
             "driving": {
                 "limitType": "DISTANCE",
-                "maxInitialKm": 15,
-                "maxFinalKm": 5
+                "initialLimit": 15,
+                "finalLimit": 5
             },
             "transit": {
                 "maxTransfers": 1
@@ -164,8 +164,8 @@ def testValidPlanningRequest():
     )
 
     assert request.origin.latitude == 43.4723
-    assert request.constraints.driving.maxInitialKm == 15
-    assert request.constraints.driving.maxFinalKm == 5
+    assert request.constraints.driving.initialLimit == 15
+    assert request.constraints.driving.finalLimit == 5
 
     result = request.model_dump()
 

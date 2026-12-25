@@ -4,7 +4,8 @@ import pytest
 
 from app.models.common import Location
 from app.models.journey import TransitDetails
-from app.services.journey_composer import build_journey, make_segment
+from app.services.journey_composer import build_journey
+from app.services.segment_builder import create_segment
 from app.services.journey_ranking import rank_journeys
 
 
@@ -29,7 +30,7 @@ def journey_with(*legs):
                 headsign="Toronto", timingBasis="SCHEDULED",
             )
 
-        segment = make_segment(
+        segment = create_segment(
             kind, current, end, clock, seconds,
             distance_meters=None if stationary else 100,
             transit_details=details,
