@@ -23,7 +23,7 @@ STATION = TransitStation(
     id="a", name="Station A", location=Location(latitude=43.47, longitude=-80.51)
 )
 DEPARTURE = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=123000)
-DRIVE_LIMITS = {"limitType": "TIME", "maxInitialSeconds": 600, "maxFinalSeconds": 600}
+DRIVE_LIMITS = {"limitType": "TIME", "initialLimit": 600, "finalLimit": 600}
 
 
 def planning_request(**constraints):
@@ -276,7 +276,7 @@ def test_unlimited_access_failure_does_not_block_finite_egress(monkeypatch):
     metrics = RequestMetrics()
     result = asyncio.run(planning_service.explore_plan(
         planning_request(
-            driving={**DRIVE_LIMITS, "maxInitialSeconds": "NO_LIMIT"},
+            driving={**DRIVE_LIMITS, "initialLimit": "NO_LIMIT"},
             transit={"maxTransfers": 0},
         ),
         metrics=metrics,

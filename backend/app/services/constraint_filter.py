@@ -61,12 +61,8 @@ def checkInitialFinalLimits(
         modeName = "biking"
         tolerance = BIKING_TIME_TOLERANCE_SECONDS
 
-    if constraint.limitType == "TIME":
-        initialLimit = constraint.maxInitialSeconds
-        finalLimit = constraint.maxFinalSeconds
-    else:
-        initialLimit = constraint.maxInitialKm
-        finalLimit = constraint.maxFinalKm
+    initialLimit = constraint.initialLimit
+    finalLimit = constraint.finalLimit
 
     violations = []
 

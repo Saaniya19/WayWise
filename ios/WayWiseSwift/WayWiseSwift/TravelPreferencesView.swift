@@ -31,9 +31,9 @@ struct TravelPreferences: Codable, Equatable {
         return TravelConstraints(
             maxWalkingSegmentMinutes: limitsWalking && walkingMinutes <= 60 ? walkingMinutes : nil,
             biking: startingBike != nil || endingBike != nil
-                ? .init(maxInitialSeconds: startingBike, maxFinalSeconds: endingBike) : nil,
+                ? .init(initialLimit: startingBike, finalLimit: endingBike) : nil,
             driving: startingDrive != nil || endingDrive != nil
-                ? .init(maxInitialSeconds: startingDrive, maxFinalSeconds: endingDrive,
+                ? .init(initialLimit: startingDrive, finalLimit: endingDrive,
                         requiresParking: requiresParking) : nil,
             transit: limitsTransit ? .init(maxTransfers: maxTransfers) : nil
         )

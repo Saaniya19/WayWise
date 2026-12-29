@@ -16,9 +16,7 @@ from app.services.planning_service import explore_baseline, explore_plan, explor
 from app.services.route_request_cache import RouteRequestCache
 from app.services.scenario_generator import (
     TransitScenario,
-    eligible_baseline_modes,
-    eligible_movement_modes,
-    generate_transit_scenarios,
+    generate_transit_scenarios
 )
 from app.services.transfer_candidates import find_driving_candidates_for_request
 
@@ -183,9 +181,9 @@ async def preview_planning(
     if include_journeys:
         departure_time = departure_time.replace(microsecond=0)
     constraints = request.constraints
-    baseline_modes = eligible_baseline_modes(constraints)
-    initial_modes = eligible_movement_modes(constraints, initial=True)
-    final_modes = eligible_movement_modes(constraints, initial=False)
+    baseline_modes = constraints.direct_search_modes
+    access_modes = constraints.access_modes
+    egress_modes = constraints.egress_modes
     initial_candidates: list[TransferCandidate] = []
     final_candidates: list[TransferCandidate] = []
     warnings: list[str] = []
@@ -193,10 +191,10 @@ async def preview_planning(
     scenarios: list[TransitScenario] = []
     journey_preview = None
     screen_drive = constraints.transit is not None and (
-        TravelMode.DRIVE in initial_modes or TravelMode.DRIVE in final_modes
+        TravelMode.DRIVE in access_modes or TravelMode.DRIVE in egress_modes
     )
     if constraints.transit is not None and (
-        TravelMode.BICYCLE in initial_modes or TravelMode.BICYCLE in final_modes
+        TravelMode.BICYCLE in access_modes or TravelMode.BICYCLE in egress_modes
     ):
         warnings.append("Bicycle transfer candidate screening is not available in this preview.")
 
@@ -229,8 +227,8 @@ async def preview_planning(
         requestId=request_id,
         departureTime=departure_time,
         baselineModes=baseline_modes,
-        initialModes=initial_modes,
-        finalModes=final_modes,
+        initialModes=access_modes,
+        finalModes=egress_modes,
         initialCandidates=initial_candidates,
         finalCandidates=final_candidates,
         scenarios=scenarios,

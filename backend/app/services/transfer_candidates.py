@@ -24,9 +24,7 @@ from app.models.planning import NO_LIMIT, DrivingConstraint, NoLimit, PlanningRe
 from app.models.routing import RouteResult, TravelMode
 from app.services.constraint_filter import DRIVING_TIME_TOLERANCE_SECONDS
 from app.services.google_routes_client import (
-    GoogleRoutesError,
-    get_route_matrix,
-    get_routes,
+    GoogleRoutesError
 )
 from app.services.route_request_cache import RouteRequestCache
 
@@ -71,11 +69,14 @@ def straight_line_km(a: Location, b: Location) -> float:
 
 
 def _driving_limit_value(
-    driving: DrivingConstraint, end: CandidateEnd
+    driving: DrivingConstraint,
+    end: CandidateEnd,
 ) -> float | NoLimit | None:
-    if driving.limitType == "TIME":
-        return driving.maxInitialSeconds if end == "ACCESS" else driving.maxFinalSeconds
-    return driving.maxInitialKm if end == "ACCESS" else driving.maxFinalKm
+    return (
+        driving.initialLimit
+        if end == "ACCESS"
+        else driving.finalLimit
+    )
 
 
 def _driving_limit(
@@ -176,29 +177,6 @@ def _build_candidates(
     return candidates
 
 
-def _find_candidates(
-    point: Location,
-    end: CandidateEnd,
-    constraints: TravelConstraints,
-    stations: Sequence[TransitStation] | None,
-    route_matrix: RouteMatrixFn,
-) -> list[TransferCandidate]:
-    driving = constraints.driving
-    limit = _driving_limit(constraints, end)
-    if driving is None or limit is None:
-        return []
-
-    requires_parking = driving.requiresParking and end == "ACCESS"
-    shortlist = _shortlist_stations(point, limit, requires_parking, stations)
-    if not shortlist:
-        return []
-
-    distances = route_matrix(
-        point=point, stations=shortlist, end=end, mode=TravelMode.DRIVE
-    )
-    return _build_candidates(distances, end, limit, requires_parking)
-
-
 @dataclass
 class CandidateSearchResult:
     candidates: list[TransferCandidate]
@@ -234,11 +212,11 @@ async def find_driving_candidates_async(
 
 
 def _no_limit_fields(driving: DrivingConstraint) -> list[str]:
-    fields = (
-        ("maxInitialSeconds", "maxFinalSeconds") if driving.limitType == "TIME"
-        else ("maxInitialKm", "maxFinalKm")
-    )
-    return [field for field in fields if getattr(driving, field) == NO_LIMIT]
+    return [
+        field
+        for field in ("initialLimit", "finalLimit")
+        if getattr(driving, field) == NO_LIMIT
+    ]
 
 
 def _resolve_from_direct_drive(
@@ -267,22 +245,6 @@ def _resolve_from_direct_drive(
         )
 
     return driving.model_copy(update={field: value for field in fields})
-
-
-def resolve_no_limit(
-    constraints: TravelConstraints,
-    origin: Location,
-    destination: Location,
-    routes: Callable[..., RouteResult] = get_routes,
-) -> TravelConstraints:
-    """Replace NO_LIMIT with the direct drive from origin to destination."""
-    driving = constraints.driving
-    if driving is None or not (fields := _no_limit_fields(driving)):
-        return constraints
-
-    result = routes(origin=origin, destination=destination, mode=TravelMode.DRIVE)
-    resolved = _resolve_from_direct_drive(driving, fields, origin, destination, result)
-    return constraints.model_copy(update={"driving": resolved})
 
 
 async def resolve_no_limit_async(
@@ -329,26 +291,3 @@ async def find_driving_candidates_for_request(
         point, constraints, end=end, route_cache=route_cache
     )
 
-
-def find_origin_candidates(
-    origin: Location,
-    constraints: TravelConstraints,
-    stations: Sequence[TransitStation] | None = None,
-    route_matrix: RouteMatrixFn = get_route_matrix,
-) -> list[TransferCandidate]:
-    """Stations the user can drive to from the origin within the limit."""
-    return _find_candidates(
-        origin, "ACCESS", constraints, stations, route_matrix
-    )
-
-
-def find_destination_candidates(
-    destination: Location,
-    constraints: TravelConstraints,
-    stations: Sequence[TransitStation] | None = None,
-    route_matrix: RouteMatrixFn = get_route_matrix,
-) -> list[TransferCandidate]:
-    """Stations the user can drive from to the destination within the limit."""
-    return _find_candidates(
-        destination, "EGRESS", constraints, stations, route_matrix
-    )
